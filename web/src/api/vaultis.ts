@@ -108,6 +108,10 @@ export type Device = {
   provisionStatus: 'simulated' | 'provisioned' | 'revoked';
   createdAt: string;
   server: { id: string; city: string; flag: string } | null;
+  aiDnsShieldEnabled?: boolean;
+  splitTunnelRules?: string[];
+  lastHandshake?: string | null;
+  node?: VpnNode | null;
 };
 
 /** What the node itself reports about one device: a real handshake, a real exit. */
@@ -122,11 +126,14 @@ export type DeviceTunnel = {
 };
 
 export type IssuedDevice = {
-  device: Device;
+  device: Device & { node?: VpnNode; aiDnsShieldEnabled?: boolean };
   config: string;
   fileName: string;
   shownOnce: boolean;
   simulated: boolean;
+  /** PNG data URL of the same configuration, for the mobile apps to scan. */
+  qrDataUrl?: string;
+  dns?: string[];
 };
 
 export type SplitTunnel = {
@@ -214,6 +221,8 @@ export type Billing = {
 
 export type OpsFleet = {
   nodes: { serverId: string; city: string; loadPct: number; status: string; peers: number }[];
+  /** The Docker fleet behind the catalogue: provider, load, bandwidth, health. */
+  vpnNodes?: VpnNode[];
   events: { id: string; kind: string; message: string; outcome: string; createdAt: string }[];
   simulated: boolean;
 };
@@ -224,6 +233,67 @@ export type OpsOutcome = {
   simulated: boolean;
   mode: string;
 };
+
+export type UseCase = 'General Privacy' | '4K Streaming' | 'Low-Ping Gaming' | 'Strict Censorship Bypass';
+
+/** A Docker exit node the control plane manages. */
+export type VpnNode = {
+  id: string;
+  serverId: string | null;
+  name: string;
+  countryCode: string;
+  city: string;
+  publicIp: string | null;
+  wgPort: number;
+  provider: string;
+  status: 'online' | 'degraded' | 'provisioning' | 'offline';
+  cpuLoadPercent: number;
+  bandwidthUsedGb: number;
+  bandwidthLimitGb: number;
+  latencyMs: number;
+  activePeersCount: number;
+  aiHealthScore: number;
+  hasManagementApi: boolean;
+};
+
+export type SmartRoute = {
+  useCase: UseCase;
+  region: string;
+  recommendation: { node: VpnNode; score: number; reasons: string[] };
+  alternatives: { node: VpnNode; score: number }[];
+  explanation: string;
+  useCases: UseCase[];
+};
+
+export type ThreatFeed = {
+  days: number;
+  total: number;
+  byCategory: { category: string; count: number }[];
+  entries: {
+    id: string;
+    domain: string;
+    category: string;
+    confidence: number;
+    blockedAt: string;
+    nodeCity: string | null;
+  }[];
+};
+
+export type AssistantConfigResult = {
+  reply: string;
+  intentSource: 'ai' | 'rules';
+  actions: string[];
+  regenerated: boolean;
+  node: VpnNode;
+  device?: { id: string; name: string; assignedIp: string; publicKey: string };
+  config?: string;
+  fileName?: string;
+  qrDataUrl?: string;
+  dns?: string[];
+  simulated?: boolean;
+};
+
+export type DeployBundle = { node: VpnNode; script: string; compose: string; webhookUrl: string };
 
 type Envelope<T> = { ok?: boolean; data?: T; error?: { code?: ApiErrorCode; message?: string; field?: string } };
 
@@ -283,6 +353,22 @@ export const api = {
     call<IssuedDevice>('createDevice', { name, platform, ...(serverId ? { serverId } : {}) }),
   rotateDeviceKeys: (deviceId: string) => call<IssuedDevice>('rotateDeviceKeys', { deviceId }),
   revokeDevice: (deviceId: string) => call<{ revoked: boolean; deviceId: string }>('revokeDevice', { deviceId }),
+  generateConfig: (
+    nodeId: string,
+    deviceName: string,
+    enableAiDns: boolean,
+    platform?: Device['platform'],
+    splitTunnelRules?: string[],
+  ) =>
+    call<IssuedDevice>('generateWireGuardConfig', {
+      nodeId,
+      deviceName,
+      enableAiDns,
+      ...(platform ? { platform } : {}),
+      ...(splitTunnelRules ? { splitTunnelRules } : {}),
+    }),
+  setDeviceShield: (deviceId: string, enabled: boolean) =>
+    call<{ deviceId: string; aiDnsShieldEnabled: boolean; note: string }>('setDeviceShield', { deviceId, enabled }),
 
   // split tunnel, settings
   getSplitTunnel: () => call<SplitTunnel>('getSplitTunnel'),
@@ -295,8 +381,13 @@ export const api = {
   // AI
   classifyDomain: (domain: string) => call<ThreatVerdict>('classifyDomain', { domain }),
   getThreatStats: () => call<ThreatStats>('getThreatStats'),
+  getThreatFeed: () => call<ThreatFeed>('getThreatFeed'),
   assistantInterpret: (text: string) => call<AssistantPlan>('assistantInterpret', { text }),
   assistantApply: (changes: Record<string, unknown>) => call<AssistantResult>('assistantApply', { changes }),
+  smartRoute: (useCase: UseCase, userRegion?: string) =>
+    call<SmartRoute>('aiSmartRouteRecommend', { useCase, ...(userRegion ? { userRegion } : {}) }),
+  configureInPlainEnglish: (prompt: string, deviceId: string) =>
+    call<AssistantConfigResult>('aiNaturalLanguageConfigurator', { prompt, deviceId }),
 
   // account
   getProfile: () => call<ProfileDetail>('getProfile'),
@@ -305,6 +396,16 @@ export const api = {
 
   // operator console
   getOpsFleet: () => call<OpsFleet>('getOpsFleet'),
+  deployNode: (input: {
+    nodeId?: string;
+    name?: string;
+    countryCode?: string;
+    city?: string;
+    publicIp?: string;
+    provider?: string;
+    wgPort?: number;
+    bandwidthLimitGb?: number;
+  }) => call<DeployBundle>('generateDockerDeployScript', input),
   runOpsAction: (action: 'traffic_spike' | 'node_failure' | 'port_scan') => call<OpsOutcome>('runOpsAction', { action }),
 };
 

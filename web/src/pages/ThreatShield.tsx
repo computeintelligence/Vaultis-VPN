@@ -2,23 +2,23 @@ import { useEffect, useState } from 'react';
 import { api, describeError, type ThreatVerdict } from '../api/vaultis';
 import { ErrorNote, Loading, SimTag } from '../components/ui';
 import { useApi } from '../hooks/useApi';
-import { addThreatEvent, useThreatEvents } from '../session/store';
+import { addThreatEvent } from '../session/store';
 
-const CATEGORY_TONE: Record<string, string> = {
-  Phishing: 'r',
-  'Malware C2': 'r',
-  Tracker: 'o',
-  'New domain': 'o',
-  Clean: 'g',
+const CATEGORY_LABEL: Record<string, string> = {
+  phishing: 'Phishing',
+  malware: 'Malware',
+  tracker: 'Tracker',
+  zero_day_anomaly: 'Zero-day',
 };
 
 export default function ThreatShield() {
   const stats = useApi(() => api.getThreatStats());
-  const events = useThreatEvents();
+  const feed = useApi(() => api.getThreatFeed());
   const [domain, setDomain] = useState('');
   const [verdict, setVerdict] = useState<ThreatVerdict | null>(null);
   const [checkError, setCheckError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [filter, setFilter] = useState('all');
 
   useEffect(() => {
     document.title = 'Threat Shield · Vaultis';
@@ -37,6 +37,7 @@ export default function ThreatShield() {
       if (result.verdict === 'blocked') {
         addThreatEvent(result.domain, result.category);
         stats.reload();
+        feed.reload();
       }
       setDomain('');
     } catch (cause) {
@@ -45,6 +46,10 @@ export default function ThreatShield() {
       setBusy(false);
     }
   }
+
+  const entries = (feed.data?.entries ?? []).filter((entry) => filter === 'all' || entry.category === filter);
+  const countFor = (category: string) =>
+    feed.data?.byCategory.find((row) => row.category === category)?.count ?? 0;
 
   return (
     <>
@@ -73,27 +78,78 @@ export default function ThreatShield() {
         </>
       )}
 
+      <div className="h3">AI Threat Shield · last 7 days</div>
+      <div className="stat">
+        <div>
+          <b>{feed.data?.total ?? 0}</b>verdicts blocked
+        </div>
+        <div>
+          <b>{countFor('phishing')}</b>phishing
+        </div>
+        <div>
+          <b>{countFor('malware')}</b>malware
+        </div>
+        <div>
+          <b>{countFor('tracker')}</b>trackers
+        </div>
+        <div>
+          <b>{countFor('zero_day_anomaly')}</b>zero-day
+        </div>
+      </div>
+
       <div className="two">
         <div className="col">
-          <div className="h3">Live feed</div>
-          <div className="sub">
-            {stats.data?.blockedToday ?? 0} AI verdicts today · {stats.data?.zeroDay ?? 0} zero-day
+          <div className="inline">
+            <div className="fld growx">
+              <label htmlFor="threat-filter">Category</label>
+              <select id="threat-filter" value={filter} onChange={(event) => setFilter(event.target.value)}>
+                <option value="all">All categories</option>
+                <option value="phishing">Phishing</option>
+                <option value="malware">Malware</option>
+                <option value="tracker">Tracker</option>
+                <option value="zero_day_anomaly">Zero-day</option>
+              </select>
+            </div>
           </div>
-          <div className="log">
-            {events.length === 0 ? (
-              <div>
-                Nothing blocked in this session yet<em className="g">quiet</em>
-              </div>
-            ) : (
-              events.map((event) => (
-                <div key={event.id}>
-                  {event.domain}
-                  <em className={CATEGORY_TONE[event.category] ?? 'o'}>{event.category}</em>
-                </div>
-              ))
-            )}
-          </div>
-          <div className="sub">This feed lives only in this browser session and is never sent to a server.</div>
+
+          {feed.loading && !feed.data ? (
+            <Loading lines={2} />
+          ) : feed.error && !feed.data ? (
+            <ErrorNote message={feed.error} onRetry={feed.reload} />
+          ) : entries.length === 0 ? (
+            <div className="state">
+              <span className="sp">✦</span>
+              <span>
+                Nothing recorded for this filter yet. Every domain the AI shield blocks for your account appears
+                here for seven days.
+              </span>
+            </div>
+          ) : (
+            <div className="scrollx">
+              <table className="tbl">
+                <thead>
+                  <tr>
+                    <th>Domain</th>
+                    <th>Category</th>
+                    <th>Confidence</th>
+                    <th>Blocked</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {entries.map((entry) => (
+                    <tr key={entry.id}>
+                      <td>
+                        <b>{entry.domain}</b>
+                      </td>
+                      <td>{CATEGORY_LABEL[entry.category] ?? entry.category}</td>
+                      <td>{Math.round(entry.confidence * 100)}%</td>
+                      <td>{entry.blockedAt.slice(0, 16).replace('T', ' ')}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
         </div>
 
         <div className="col">

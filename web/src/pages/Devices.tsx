@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api, describeError, type Device, type IssuedDevice } from '../api/vaultis';
-import { Empty, ErrorNote, Loading, SimTag } from '../components/ui';
+import { Empty, ErrorNote, Loading, SimTag, Toggle } from '../components/ui';
 import { useApi } from '../hooks/useApi';
 
 const PLATFORMS: Device['platform'][] = ['phone', 'desktop', 'tablet', 'router'];
@@ -21,6 +21,7 @@ export default function Devices() {
   const [platform, setPlatform] = useState<Device['platform']>('phone');
   const [serverId, setServerId] = useState('fra-1');
   const [issued, setIssued] = useState<IssuedDevice | null>(null);
+  const [qr, setQr] = useState<IssuedDevice | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -50,11 +51,33 @@ export default function Devices() {
     }
   }
 
-  async function rotate(id: string) {
+  /** Issues a fresh key for a device; the old one stops working immediately. */
+  async function issue(id: string, mode: 'download' | 'qr') {
     setBusy(id);
     setError(null);
+    setNotice(null);
     try {
-      setIssued(await api.rotateDeviceKeys(id));
+      const result = await api.rotateDeviceKeys(id);
+      if (mode === 'download') {
+        download(result.fileName, result.config);
+        setNotice('A fresh configuration was issued and downloaded. The previous key no longer works.');
+      } else {
+        setQr(result);
+      }
+      list.reload();
+    } catch (cause) {
+      setError(describeError(cause));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function toggleShield(device: Device) {
+    setBusy(device.id);
+    setError(null);
+    try {
+      const result = await api.setDeviceShield(device.id, !(device.aiDnsShieldEnabled ?? true));
+      setNotice(result.note);
       list.reload();
     } catch (cause) {
       setError(describeError(cause));
@@ -70,6 +93,7 @@ export default function Devices() {
     try {
       await api.revokeDevice(id);
       if (issued?.device.id === id) setIssued(null);
+      if (qr?.device.id === id) setQr(null);
       setNotice(`${deviceName} was revoked.`);
       list.reload();
     } catch (cause) {
@@ -199,13 +223,24 @@ export default function Devices() {
                 </b>
                 <small>
                   {device.platform} · {device.assignedIp}
-                  {device.server ? ` · ${device.server.flag} ${device.server.city}` : ''}
+                  {device.node ? ` · ${device.node.city} (${device.node.provider})` : device.server ? ` · ${device.server.city}` : ''}
                 </small>
-                <small>{device.publicKey}</small>
+                <small>
+                  AI Threat Shield{' '}
+                  <Toggle
+                    label={`AI Threat Shield for ${device.name}`}
+                    on={device.aiDnsShieldEnabled ?? true}
+                    disabled={busy !== null}
+                    onChange={() => void toggleShield(device)}
+                  />
+                </small>
               </div>
               <div className="devact">
-                <button type="button" disabled={busy !== null} onClick={() => void rotate(device.id)}>
-                  {busy === device.id ? '…' : 'Rotate'}
+                <button type="button" disabled={busy !== null} onClick={() => void issue(device.id, 'download')}>
+                  .conf
+                </button>
+                <button type="button" disabled={busy !== null} onClick={() => void issue(device.id, 'qr')}>
+                  QR
                 </button>
                 <button
                   type="button"
@@ -218,6 +253,26 @@ export default function Devices() {
               </div>
             </div>
           ))}
+        </div>
+      )}
+
+      {qr && (
+        <div className="drawer" role="dialog" aria-modal="true" aria-label="WireGuard QR code">
+          <div className="panel">
+            <div className="h3">{qr.device.name} · scan to import</div>
+            {qr.qrDataUrl ? (
+              <img src={qr.qrDataUrl} alt="WireGuard configuration QR code" width={280} height={280} />
+            ) : (
+              <ErrorNote message="The server did not return a QR code. Download the .conf file instead." />
+            )}
+            <div className="sub">
+              Point the WireGuard app on the device at this code. A fresh key was just issued and replaces the
+              previous one.
+            </div>
+            <button type="button" className="btn" onClick={() => setQr(null)}>
+              Done
+            </button>
+          </div>
         </div>
       )}
     </>

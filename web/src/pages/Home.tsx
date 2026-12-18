@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { api, describeError, type Settings, type TunnelState } from '../api/vaultis';
+import { api, describeError, type Activity, type Settings, type TunnelState, type UseCase } from '../api/vaultis';
 import { ErrorNote, Loading, SimTag, Toggle } from '../components/ui';
 import { useApi } from '../hooks/useApi';
 import { useThreatEvents } from '../session/store';
@@ -20,6 +20,15 @@ export default function Home() {
   const [elapsed, setElapsed] = useState(0);
   const threats = useThreatEvents();
   const connected = tunnel?.connected ?? false;
+  const [useCase, setUseCase] = useState<UseCase>('General Privacy');
+  const smart = useApi(() => api.smartRoute(useCase), [useCase]);
+
+  const TABS: { label: string; value: UseCase; activity: Activity }[] = [
+    { label: 'Fastest', value: 'General Privacy', activity: 'Browsing' },
+    { label: 'Streaming', value: '4K Streaming', activity: '4K streaming' },
+    { label: 'Gaming', value: 'Low-Ping Gaming', activity: 'Gaming' },
+    { label: 'Stealth', value: 'Strict Censorship Bypass', activity: 'Browsing' },
+  ];
 
   useEffect(() => {
     document.title = 'Vaultis VPN';
@@ -56,6 +65,23 @@ export default function Home() {
       setData({ ...data, settings: { ...data.settings, ...saved } });
     } catch (cause) {
       setActionError(describeError(cause));
+    }
+  }
+
+  async function applyRecommendation() {
+    const node = smart.data?.recommendation.node;
+    if (!node?.serverId || busy) return;
+    const tab = TABS.find((entry) => entry.value === useCase);
+    setBusy(true);
+    setActionError(null);
+    try {
+      await api.saveServerPreference({ exitServerId: node.serverId, multiHop: false, activity: tab?.activity ?? 'Browsing' });
+      setTunnel(await api.connectTunnel());
+      reload();
+    } catch (cause) {
+      setActionError(describeError(cause));
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -110,6 +136,50 @@ export default function Home() {
       </div>
 
       {actionError && <ErrorNote message={actionError} />}
+
+      <div className="sc">
+        <div className="h3">AI Smart Connect</div>
+        <div className="seg" role="group" aria-label="Use case">
+          {TABS.map((tab) => (
+            <button
+              key={tab.value}
+              type="button"
+              className={tab.value === useCase ? 'on' : ''}
+              aria-pressed={tab.value === useCase}
+              onClick={() => setUseCase(tab.value)}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+
+        {smart.loading && !smart.data ? (
+          <Loading lines={1} />
+        ) : smart.error ? (
+          <ErrorNote message={smart.error} onRetry={smart.reload} />
+        ) : smart.data ? (
+          <>
+            <div className="pick">
+              <span className="grow">
+                <b>{smart.data.recommendation.node.city}</b>
+                <small>
+                  {smart.data.recommendation.node.name} · {smart.data.recommendation.node.latencyMs} ms ·{' '}
+                  {smart.data.recommendation.node.provider}
+                </small>
+              </span>
+              <span className="score">{smart.data.recommendation.score}</span>
+            </div>
+            <ul>
+              {smart.data.recommendation.reasons.map((reason) => (
+                <li key={reason}>{reason}</li>
+              ))}
+            </ul>
+            <button type="button" className="btn" disabled={busy} onClick={() => void applyRecommendation()}>
+              {busy ? 'Connecting…' : `Connect through ${smart.data.recommendation.node.city}`}
+            </button>
+          </>
+        ) : null}
+      </div>
 
       <div className="two">
         <div className="col">

@@ -114,3 +114,33 @@ body{padding:0}
 .chk span{max-width:62%;text-align:right}
 .chk span.bad{color:var(--bad)}
 .chk span.warn{color:var(--mut)}
+
+/* ---------------------------------------------------------------------------
+   Control plane: AI smart connect, Docker fleet, threat feed, assistant drawer.
+   Same tokens as above; nothing here overrides the existing design system.
+   --------------------------------------------------------------------------- */
+.sc{display:flex;flex-direction:column;gap:10px;border:1px solid var(--line);border-radius:16px;padding:12px 14px;background:linear-gradient(140deg,#f7fbff,#f1fdfa)}
+.sc .pick{display:flex;gap:10px;align-items:center}
+.sc .pick b{font-size:15px;color:var(--ink)}
+.sc .pick small{display:block;font-size:10.5px;color:var(--mut)}
+.sc .score{font-size:20px;font-weight:700;color:var(--teal);flex:none}
+.sc ul{margin:0;padding-left:16px;font-size:11.5px;color:#51607e;display:flex;flex-direction:column;gap:2px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:12px}
+.fnode{border:1px solid var(--line);border-radius:14px;padding:12px 14px;background:#fff;display:flex;flex-direction:column;gap:8px}
+.fnode .top{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.fnode .name{font-size:13.5px;font-weight:700;color:var(--ink)}
+.badge{font-size:9.5px;font-weight:700;letter-spacing:.4px;text-transform:uppercase;border-radius:8px;padding:2px 7px;background:#eaf2ff;color:var(--blue);border:1px solid #cfe0ff}
+.badge.ok{background:#eafaf1;color:#1c6b46;border-color:#c8eeda}
+.badge.warn{background:#fff4e2;color:#a45f00;border-color:#ffd79a}
+.badge.bad{background:#fff2f0;color:#9b3128;border-color:#ffd7d2}
+.meter{display:flex;flex-direction:column;gap:3px;font-size:10.5px;color:var(--mut)}
+.meter .bar{height:7px}
+.tbl{width:100%;border-collapse:collapse;font-size:12px}
+.tbl th{text-align:left;font-size:10px;letter-spacing:.4px;text-transform:uppercase;color:var(--mut);padding:6px 8px;border-bottom:1px solid var(--line)}
+.tbl td{padding:7px 8px;border-bottom:1px solid #f1f5fb;color:#2a3a5c}
+.tbl td b{color:var(--ink)}
+.scrollx{overflow-x:auto}
+.fab{position:fixed;right:16px;bottom:80px;z-index:40;border:0;border-radius:24px;padding:12px 18px;background:linear-gradient(90deg,#1d5fd1,#3cc3cf);color:#fff;font-weight:700;font-size:13px;box-shadow:0 10px 22px #1d5fd155}
+.drawer{position:fixed;inset:0;z-index:60;background:#0a1f4d55;display:flex;justify-content:flex-end}
+.drawer .panel{background:#fff;width:min(430px,100%);height:100%;padding:16px;display:flex;flex-direction:column;gap:12px;overflow:auto;box-shadow:-12px 0 30px #0a1f4d33}
+@media(min-width:900px){.fab{bottom:22px}}

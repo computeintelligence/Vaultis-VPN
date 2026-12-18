@@ -9,6 +9,14 @@ import { domain as domainField, object } from '../_shared/validate.ts';
 const CATEGORIES = ['Phishing', 'Malware C2', 'Tracker', 'New domain', 'Clean'] as const;
 type Category = (typeof CATEGORIES)[number];
 
+/** How a verdict is recorded in threat_logs. */
+const LOG_CATEGORY: Record<Exclude<Category, 'Clean'>, string> = {
+  Phishing: 'phishing',
+  'Malware C2': 'malware',
+  Tracker: 'tracker',
+  'New domain': 'zero_day_anomaly',
+};
+
 const SYSTEM = [
   'You are a DNS threat classifier for a VPN resolver.',
   'Classify the domain into exactly one category: Phishing, Malware C2, Tracker, New domain, or Clean.',
@@ -62,6 +70,13 @@ export default async function classifyDomain(ctx: Ctx) {
   if (category !== 'Clean') {
     const day = new Date().toISOString().slice(0, 10);
     await db.rpc('vaultis_bump_threat', { p_day: day, p_category: category, p_delta: 1 });
+    // The caller's own verdict log, so the Threat Shield feed has real rows.
+    await db.insert('threat_logs', {
+      profile_id: profile.id,
+      domain: target,
+      threat_category: LOG_CATEGORY[category],
+      ai_confidence_score: confidence ?? 0,
+    });
   }
 
   return {

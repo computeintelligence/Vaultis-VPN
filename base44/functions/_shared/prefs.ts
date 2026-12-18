@@ -42,39 +42,64 @@ export const DEFAULT_APPS: Omit<SplitTunnelApp, 'profile_id'>[] = [
   { app_id: 'browser', label: 'Browser', color: '#1d5fd1', glyph: 'B', through_vpn: true },
 ];
 
-export async function serverPreference(profileId: string): Promise<ServerPreference> {
-  const existing = await db.selectOne<ServerPreference>(
-    'server_preferences',
-    `profile_id=eq.${db.eq(profileId)}&select=*`,
-  );
+/**
+ * Two requests can arrive together for a profile that has no rows yet (a first
+ * page load does exactly that), so a lost insert race must read the winner
+ * instead of failing the screen with a conflict.
+ */
+async function readOrCreate<T>(read: () => Promise<T | null>, create: () => Promise<T>): Promise<T> {
+  const existing = await read();
   if (existing) return existing;
-  const [created] = await db.insert<ServerPreference>('server_preferences', {
-    profile_id: profileId,
-    entry_server_id: 'fra-1',
-    exit_server_id: 'lon-1',
-  });
-  return created;
+  try {
+    return await create();
+  } catch (error) {
+    const raced = await read();
+    if (raced) return raced;
+    throw error;
+  }
+}
+
+export async function serverPreference(profileId: string): Promise<ServerPreference> {
+  return readOrCreate(
+    () => db.selectOne<ServerPreference>('server_preferences', `profile_id=eq.${db.eq(profileId)}&select=*`),
+    async () => {
+      const [created] = await db.insert<ServerPreference>('server_preferences', {
+        profile_id: profileId,
+        entry_server_id: 'fra-1',
+        exit_server_id: 'lon-1',
+      });
+      return created;
+    },
+  );
 }
 
 export async function deviceSettings(profileId: string): Promise<DeviceSettings> {
-  const existing = await db.selectOne<DeviceSettings>(
-    'device_settings',
-    `profile_id=eq.${db.eq(profileId)}&select=*`,
+  return readOrCreate(
+    () => db.selectOne<DeviceSettings>('device_settings', `profile_id=eq.${db.eq(profileId)}&select=*`),
+    async () => {
+      const [created] = await db.insert<DeviceSettings>('device_settings', { profile_id: profileId });
+      return created;
+    },
   );
-  if (existing) return existing;
-  const [created] = await db.insert<DeviceSettings>('device_settings', { profile_id: profileId });
-  return created;
 }
 
 export async function splitTunnelApps(profileId: string): Promise<SplitTunnelApp[]> {
-  const rows = await db.select<SplitTunnelApp>(
-    'split_tunnel_apps',
-    `profile_id=eq.${db.eq(profileId)}&select=*&order=app_id.asc`,
-  );
+  const read = () =>
+    db.select<SplitTunnelApp>(
+      'split_tunnel_apps',
+      `profile_id=eq.${db.eq(profileId)}&select=*&order=app_id.asc`,
+    );
+  const rows = await read();
   if (rows.length > 0) return rows;
-  const created = await db.insert<SplitTunnelApp>(
-    'split_tunnel_apps',
-    DEFAULT_APPS.map((app) => ({ ...app, profile_id: profileId })),
-  );
-  return created.sort((a, b) => a.app_id.localeCompare(b.app_id));
+  try {
+    const created = await db.insert<SplitTunnelApp>(
+      'split_tunnel_apps',
+      DEFAULT_APPS.map((app) => ({ ...app, profile_id: profileId })),
+    );
+    return created.sort((a, b) => a.app_id.localeCompare(b.app_id));
+  } catch (error) {
+    const raced = await read();
+    if (raced.length > 0) return raced;
+    throw error;
+  }
 }

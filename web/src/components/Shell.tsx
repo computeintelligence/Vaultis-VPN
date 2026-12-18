@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../auth';
+import AssistantDrawer from './AssistantDrawer';
 import { Header, Logo } from './Logo';
 import { navItemFor, NAV } from './nav';
 
@@ -48,6 +49,8 @@ export default function Shell({ children }: { children: ReactNode }) {
         <Header title={current.path === '/' ? 'VAULTIS' : current.label} subtitle={current.subtitle} />
         <div className="pg on">{children}</div>
       </main>
+
+      <AssistantDrawer />
     </div>
   );
 }

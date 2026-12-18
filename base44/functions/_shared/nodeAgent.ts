@@ -25,6 +25,8 @@ export type PeerSpec = {
   endpointPort: number;
   /** Per-server agent URL; falls back to NODE_AGENT_URL. */
   agentUrl?: string | null;
+  /** Per-node management token; falls back to NODE_AGENT_TOKEN. */
+  agentToken?: string | null;
 };
 
 export type PeerState = {
@@ -106,8 +108,13 @@ type AgentSnapshot = {
 };
 
 /** One call to a node agent. Never leaks the token or the raw upstream body. */
-async function agentFetch<T>(baseUrl: string, path: string, init?: RequestInit): Promise<T> {
-  const token = process.env.NODE_AGENT_TOKEN ?? '';
+async function agentFetch<T>(
+  baseUrl: string,
+  path: string,
+  init?: RequestInit,
+  tokenOverride?: string | null,
+): Promise<T> {
+  const token = tokenOverride?.trim() || process.env.NODE_AGENT_TOKEN || '';
   let response: Response;
   try {
     response = await fetch(`${baseUrl}${path}`, {
@@ -134,16 +141,16 @@ async function agentFetch<T>(baseUrl: string, path: string, init?: RequestInit):
   return body;
 }
 
-async function snapshot(spec: { agentUrl?: string | null }): Promise<AgentSnapshot> {
+async function snapshot(spec: { agentUrl?: string | null; agentToken?: string | null }): Promise<AgentSnapshot> {
   const base = agentUrlFor(spec);
   const [state, health] = await Promise.all([
-    agentFetch<{ publicKey: string | null; peers: AgentPeer[] }>(base, '/peers'),
+    agentFetch<{ publicKey: string | null; peers: AgentPeer[] }>(base, '/peers', undefined, spec.agentToken),
     agentFetch<{
       publicKey: string | null;
       egressIp: string | null;
       city: string | null;
       dns: { address: string; blocklist: number } | null;
-    }>(base, '/health').catch(() => null),
+    }>(base, '/health', undefined, spec.agentToken).catch(() => null),
   ]);
   return {
     publicKey: state.publicKey ?? health?.publicKey ?? null,
@@ -186,10 +193,15 @@ function simulatedState(spec: PeerSpec): PeerState {
 export async function provisionPeer(spec: PeerSpec): Promise<PeerState> {
   if (mode() === 'live') {
     const base = agentUrlFor(spec);
-    await agentFetch(base, '/peers', {
-      method: 'POST',
-      body: JSON.stringify({ publicKey: spec.publicKey, allowedIp: spec.assignedIp }),
-    });
+    await agentFetch(
+      base,
+      '/peers',
+      {
+        method: 'POST',
+        body: JSON.stringify({ publicKey: spec.publicKey, allowedIp: spec.assignedIp }),
+      },
+      spec.agentToken,
+    );
     const state = toState(spec, await snapshot(spec));
     if (!state.confirmed) {
       throw new ApiError('upstream_error', 'The VPN node did not keep the peer it was given.');
@@ -202,7 +214,12 @@ export async function provisionPeer(spec: PeerSpec): Promise<PeerState> {
 export async function revokePeer(spec: PeerSpec): Promise<PeerState> {
   if (mode() === 'live') {
     const base = agentUrlFor(spec);
-    await agentFetch(base, `/peers/${encodeURIComponent(spec.publicKey)}`, { method: 'DELETE' });
+    await agentFetch(
+      base,
+      `/peers/${encodeURIComponent(spec.publicKey)}`,
+      { method: 'DELETE' },
+      spec.agentToken,
+    );
     return toState(spec, await snapshot(spec));
   }
   return simulatedState(spec);

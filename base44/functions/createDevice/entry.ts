@@ -45,6 +45,11 @@ export default async function createDevice(ctx: Ctx) {
   const keys = generateKeypair();
   const assignedIp = await uniqueIp();
 
+  const node = await db.selectOne<{ id: string }>(
+    'vpn_nodes',
+    `server_id=eq.${db.eq(server.id)}&select=id`,
+  );
+
   const [device] = await db.insert<{ id: string; created_at: string }>('devices', {
     profile_id: profile.id,
     name,
@@ -52,6 +57,8 @@ export default async function createDevice(ctx: Ctx) {
     public_key: keys.publicKey,
     assigned_ip: assignedIp,
     server_id: server.id,
+    vpn_node_id: node?.id ?? null,
+    wg_client_id: keys.publicKey,
     provision_status: 'simulated',
   });
 
