@@ -18,5 +18,6 @@ export default async function runOpsAction(ctx: Ctx) {
     outcome.steps.map((step) => ({ kind: action, message: step.message, outcome: step.outcome })),
   );
 
-  return { ...outcome, mode: isSimulated() ? 'simulated' : 'live' };
+  // Drills stay drills: these scenarios are not executed against the fleet.
+  return { ...outcome, mode: 'drill', nodeMode: isSimulated() ? 'simulated' : 'live' };
 }

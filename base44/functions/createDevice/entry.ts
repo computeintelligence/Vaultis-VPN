@@ -1,8 +1,8 @@
 import { requireUser } from '../_shared/auth.ts';
 import type { Ctx } from '../_shared/context.ts';
 import { ApiError } from '../_shared/errors.ts';
-import { isSimulated, provisionPeer } from '../_shared/nodeAgent.ts';
-import { findServerRow } from '../_shared/servers.ts';
+import { isSimulated, provisionPeer, type PeerState } from '../_shared/nodeAgent.ts';
+import { clientEndpoint, findServerRow } from '../_shared/servers.ts';
 import * as db from '../_shared/supabase.ts';
 import { object, oneOf, optionalStr, str } from '../_shared/validate.ts';
 import { buildConfig, configFileName, generateKeypair, randomTunnelIp } from '../_shared/wireguard.ts';
@@ -55,21 +55,42 @@ export default async function createDevice(ctx: Ctx) {
     provision_status: 'simulated',
   });
 
-  const peer = await provisionPeer({
-    deviceId: device.id,
-    publicKey: keys.publicKey,
-    assignedIp,
-    serverId: server.id,
-    endpointHost: server.endpoint_host,
-    endpointPort: server.endpoint_port,
-  });
+  const endpoint = clientEndpoint(server);
+  let peer: PeerState;
+  try {
+    peer = await provisionPeer({
+      deviceId: device.id,
+      publicKey: keys.publicKey,
+      assignedIp,
+      serverId: server.id,
+      endpointHost: endpoint.host,
+      endpointPort: endpoint.port,
+      agentUrl: server.agent_url,
+    });
+  } catch (cause) {
+    // The node refused the peer, so the device must not stay on the account.
+    await db.remove('devices', `id=eq.${db.eq(device.id)}&profile_id=eq.${db.eq(profile.id)}`);
+    throw cause;
+  }
+
+  if (peer.confirmed) {
+    await db.update('devices', `id=eq.${db.eq(device.id)}&profile_id=eq.${db.eq(profile.id)}`, {
+      provision_status: 'provisioned',
+    });
+  }
+
+  // In live mode the node's own key is authoritative: the seeded catalogue key
+  // would produce a config no node answers.
+  if (peer.serverPublicKey && peer.serverPublicKey !== server.public_key) {
+    await db.update('servers', `id=eq.${db.eq(server.id)}`, { public_key: peer.serverPublicKey });
+  }
 
   const config = buildConfig({
     privateKey: keys.privateKey,
     address: assignedIp,
-    publicKey: server.public_key,
-    endpointHost: server.endpoint_host,
-    endpointPort: server.endpoint_port,
+    publicKey: peer.serverPublicKey ?? server.public_key,
+    endpointHost: endpoint.host,
+    endpointPort: endpoint.port,
   });
 
   return {

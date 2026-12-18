@@ -15,6 +15,49 @@ services:
       - /run/base44/app.env
     restart: "no"
 
+  # A real WireGuard node: the interface, its keys and NAT are set up by the
+  # entrypoint, and node-agent/server.mjs is the only thing the API believes.
+  wg-node:
+    build:
+      context: ${BASE44_PROJECT_ROOT}
+      dockerfile: ${BASE44_CONFIG_ROOT}/node-agent.Dockerfile
+    cap_add:
+      - NET_ADMIN
+    devices:
+      - /dev/net/tun
+    sysctls:
+      net.ipv4.ip_forward: 1
+    command: ["sh", "/usr/local/bin/node-entrypoint.sh"]
+    volumes:
+      - ${BASE44_PROJECT_ROOT}/node-agent:/agent:ro
+      - ${BASE44_CONFIG_ROOT}/node-agent-entrypoint.sh:/usr/local/bin/node-entrypoint.sh:ro
+      - node_state:/etc/wireguard
+    env_file:
+      - ./.env.base44-defaults
+      - /run/base44/app.env
+    environment:
+      - BASE44_PREVIEW_MODE
+      - NODE_INTERFACE=wg0
+      - NODE_LISTEN_PORT=51820
+      - NODE_AGENT_PORT=51821
+      - NODE_TUNNEL_ADDR=10.66.0.1/16
+      - NODE_TUNNEL_SUBNET=10.66.0.0/16
+      - NODE_CITY=Frankfurt
+    ports:
+      - "51820:51820/udp"
+    restart: on-failure
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - "node -e \"fetch('http://127.0.0.1:51821/health',{headers:{authorization:'Bearer '+process.env.NODE_AGENT_TOKEN}}).then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))\""
+      interval: 15s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
+    labels:
+      base44.project: "Vaultis node"
+      base44.kind: infra
+
   api:
     image: node:22
     working_dir: /workspace/base44
@@ -77,3 +120,4 @@ services:
 volumes:
   api_node_modules:
   web_node_modules:
+  node_state:

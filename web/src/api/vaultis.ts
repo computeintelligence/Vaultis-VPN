@@ -88,9 +88,12 @@ export type ServerList = {
 
 export type TunnelState = {
   connected: boolean;
+  /** True only when a real node lists the peer and reports a handshake. */
   protected: boolean;
   simulated: boolean;
-  exitIp?: string;
+  handshake?: string | null;
+  nodeCity?: string | null;
+  exitIp?: string | null;
   deviceId?: string | null;
   route?: Overview['route'];
   note?: string;
@@ -187,7 +190,7 @@ export type Billing = {
 };
 
 export type OpsFleet = {
-  nodes: { serverId: string; city: string; loadPct: number; status: string }[];
+  nodes: { serverId: string; city: string; loadPct: number; status: string; peers: number }[];
   events: { id: string; kind: string; message: string; outcome: string; createdAt: string }[];
   simulated: boolean;
 };

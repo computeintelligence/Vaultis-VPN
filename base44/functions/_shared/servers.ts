@@ -13,6 +13,8 @@ export type ServerRow = {
   public_key: string;
   endpoint_host: string;
   endpoint_port: number;
+  /** Per-server node agent; when null the NODE_AGENT_URL node serves it. */
+  agent_url: string | null;
   status: 'online' | 'degraded' | 'offline';
   signal_bars: number;
   sort_order: number;
@@ -55,6 +57,22 @@ export async function findServerRow(id: string): Promise<ServerRow> {
   const row = await db.selectOne<ServerRow>('servers', `id=eq.${db.eq(id)}&select=*`);
   if (!row) throw new ApiError('not_found', 'That server is no longer in the Vaultis catalogue.');
   return row;
+}
+
+/**
+ * The endpoint a client config should point at.
+ *
+ * In a live deployment NODE_ENDPOINT_HOST/PORT name the address clients reach
+ * (the node's public IP or DNS name); the catalogue's own endpoint_host is used
+ * when they are unset.
+ */
+export function clientEndpoint(row: ServerRow): { host: string; port: number } {
+  const host = process.env.NODE_ENDPOINT_HOST?.trim();
+  const port = Number(process.env.NODE_ENDPOINT_PORT ?? '');
+  return {
+    host: host && host.length > 0 ? host : row.endpoint_host,
+    port: Number.isFinite(port) && port > 0 ? port : row.endpoint_port,
+  };
 }
 
 /** Smart Route ranking: lowest latency first, degraded nodes last. */

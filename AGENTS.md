@@ -2,8 +2,9 @@
 
 Vaultis is a VPN control plane: the web app generates real WireGuard configurations
 and manages accounts, servers, per-device settings, AI features and an operator
-console. It cannot itself carry VPN traffic, so tunnel provisioning goes through a
-node-agent adapter that runs in simulated mode until real nodes exist.
+console. Tunnel provisioning goes through the node-agent adapter, which in this stack
+talks to a real WireGuard node (`wg-node`); the browser itself never carries traffic,
+a device does, with the config the app issues.
 
 ## Layout
 
@@ -13,6 +14,9 @@ node-agent adapter that runs in simulated mode until real nodes exist.
 - `base44/functions/<name>/entry.ts` — one handler per backend function, all returning
   `{ ok, data, error }`. Shared code in `base44/functions/_shared/`.
 - `base44/server.ts` — wires HTTP to those handlers and resolves the session cookie.
+- `node-agent/server.mjs` — the agent that runs on a VPN node: it owns the `wg0`
+  interface and is the only source of truth for "is this peer real?". Its container
+  image and entrypoint live in the Base44 environment configuration, not here.
 - `supabase/migrations/` — schema, applied by the `migrate` service on every boot.
 - `scripts/apply-migrations.mjs` — runs the SQL through the Supabase Management API.
 
@@ -37,9 +41,20 @@ node-agent adapter that runs in simulated mode until real nodes exist.
   `result.choices[0].message.content`; a `prompt` request returns `result.response`.
   `_shared/cfAi.ts` accepts both. Model ids come from `CF_MODEL_ASSISTANT` /
   `CF_MODEL_CLASSIFIER`, defaulting in `.env.base44-defaults`.
-- **`NODE_AGENT_MODE=simulated`** makes `connectTunnel` report `protected: false`, so
-  no screen can claim a device is tunnelled. Multi-hop keeps entry and exit distinct:
-  the Servers screen swaps them, and `assistantApply` picks another exit and says so.
+- **Tunnels are real.** `NODE_AGENT_MODE=live` (this stack's default) sends every
+  provision/revoke/connect to `NODE_AGENT_URL` with `NODE_AGENT_TOKEN`, and
+  `connectTunnel` reports `protected: true` only when the node lists the peer **and**
+  reports a handshake — a peer that was merely created is not protection. When a
+  config is built, the node's own public key overrides `servers.public_key`, and the
+  client endpoint comes from `NODE_ENDPOINT_HOST`/`NODE_ENDPOINT_PORT` (default
+  `wg-node:51820`, reachable only inside this compose network). `NODE_AGENT_MODE=simulated`
+  turns all of that off without code changes and every affected screen says so.
+  Multi-hop keeps entry and exit distinct: the Servers screen swaps them, and
+  `assistantApply` picks another exit and says so.
+- **Revocation fails closed.** `revokeDevice` makes the node drop the key before it
+  marks the row revoked, and errors if the node still lists it. Deleting a profile
+  cascades its device rows but does not touch the node, so remove those peers with
+  `docker exec vaultis-wg-node-1 wg set wg0 peer <key> remove`.
 - **Privacy invariants**: no browsing history, source IPs, connection timestamps or
   traffic volumes are stored. `threat_counters` is `(day, category, count)` only.
   The Threat Shield feed and the assistant chat live in `web/src/session/store.ts`,
@@ -52,6 +67,7 @@ node-agent adapter that runs in simulated mode until real nodes exist.
 docker compose -f docker-compose.base44.yml up -d
 docker compose -f docker-compose.base44.yml ps
 curl -s http://localhost:8787/api/health     # {"ok":true,"storage":"configured"}
+docker exec vaultis-wg-node-1 wg show wg0    # the node's real interface and peers
 ```
 
 The web service runs `vite` on 5173 (published on host 3000) against the bind-mounted

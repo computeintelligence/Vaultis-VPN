@@ -42,8 +42,8 @@ function FleetConsole() {
       <div className="ai">
         <span className="sp">✦</span>
         <span>
-          Autonomous agents manage the fleet, so no manual DevOps is needed. This view is for operators.{' '}
-          <SimTag />
+          Fleet health comes from the nodes themselves; the drills below are simulated. This view is for
+          operators. <SimTag label="Simulated drills" />
         </span>
       </div>
 
@@ -67,7 +67,13 @@ function FleetConsole() {
                       }}
                     />
                   </span>
-                  <small>{node.status === 'online' ? `${node.loadPct}% load` : node.status}</small>
+                  <small>
+                    {node.status === 'online'
+                      ? fleet.data?.simulated
+                        ? `${node.loadPct}% load`
+                        : `${node.peers} peers · ${node.loadPct}% load`
+                      : node.status}
+                  </small>
                 </div>
               ))}
             </div>

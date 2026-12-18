@@ -95,7 +95,8 @@ export default function Devices() {
         <span className="sp">✦</span>
         <span>
           Each device gets a real WireGuard keypair. Import the configuration into the official WireGuard app —
-          Vaultis never keeps the private key. <SimTag label="Simulated provisioning" />
+          Vaultis never keeps the private key.{' '}
+          {list.data?.simulated ? <SimTag label="Simulated provisioning" /> : null}
         </span>
       </div>
 

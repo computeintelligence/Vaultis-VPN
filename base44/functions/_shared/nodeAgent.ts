@@ -1,12 +1,19 @@
 /**
  * Node-agent adapter.
  *
- * Tunnel provisioning is done by an agent running on each VPN node. Until real
- * nodes exist the adapter runs in simulated mode (NODE_AGENT_MODE=simulated):
- * it returns plausible handshake data but always reports `confirmed: false` and
- * `simulated: true`, so no screen can honestly claim a device is protected.
- * Switching to a live agent means implementing the two `live*` calls only.
+ * Tunnel provisioning is done by the agent running on each VPN node
+ * (`node-agent/server.mjs`). In live mode (NODE_AGENT_MODE=live) every call goes
+ * to that agent over HTTP and the answer comes from `wg` on the node itself: a
+ * peer is confirmed only when the node lists it, and a tunnel is only "up" when
+ * the node reports a handshake.
+ *
+ * Simulated mode stays available for development without a node
+ * (NODE_AGENT_MODE=simulated): it returns plausible data but always reports
+ * `confirmed: false` and `simulated: true`, so no screen can claim a device is
+ * protected.
  */
+import { ApiError } from './errors.ts';
+
 export type NodeAgentMode = 'simulated' | 'live';
 
 export type PeerSpec = {
@@ -16,6 +23,8 @@ export type PeerSpec = {
   serverId: string;
   endpointHost: string;
   endpointPort: number;
+  /** Per-server agent URL; falls back to NODE_AGENT_URL. */
+  agentUrl?: string | null;
 };
 
 export type PeerState = {
@@ -24,7 +33,14 @@ export type PeerState = {
   /** True only when a real node acknowledged the peer. */
   confirmed: boolean;
   simulated: boolean;
+  /** ISO timestamp of the node's latest handshake with this peer, if any. */
   handshake: string | null;
+  /** The node's real WireGuard public key, used to build the client config. */
+  serverPublicKey: string | null;
+  /** The node's real egress address, so the exit shown is not invented. */
+  exitIp: string | null;
+  /** The node's own city, so the screen can name where traffic really exits. */
+  nodeCity: string | null;
 };
 
 export type FleetNode = {
@@ -32,6 +48,7 @@ export type FleetNode = {
   city: string;
   loadPct: number;
   status: 'online' | 'degraded' | 'offline';
+  peers: number;
 };
 
 export type OpsAction = 'traffic_spike' | 'node_failure' | 'port_scan';
@@ -50,48 +67,193 @@ export function isSimulated(): boolean {
   return mode() === 'simulated';
 }
 
-export async function provisionPeer(spec: PeerSpec): Promise<PeerState> {
-  if (mode() === 'live') {
-    // A live agent would POST the peer to the node and wait for its ack.
-    throw new Error('Live node agent is not implemented yet.');
+function agentUrlFor(spec: { agentUrl?: string | null }): string {
+  const url = spec.agentUrl?.trim() || process.env.NODE_AGENT_URL?.trim() || '';
+  if (!url) {
+    throw new ApiError('service_unavailable', 'No node agent is configured for that server.');
   }
+  return url.replace(/\/+$/, '');
+}
+
+type AgentPeer = {
+  publicKey: string;
+  latestHandshakeSec: number;
+};
+
+type AgentSnapshot = {
+  publicKey: string | null;
+  egressIp: string | null;
+  city: string | null;
+  peers: AgentPeer[];
+};
+
+/** One call to a node agent. Never leaks the token or the raw upstream body. */
+async function agentFetch<T>(baseUrl: string, path: string, init?: RequestInit): Promise<T> {
+  const token = process.env.NODE_AGENT_TOKEN ?? '';
+  let response: Response;
+  try {
+    response = await fetch(`${baseUrl}${path}`, {
+      ...init,
+      headers: {
+        'content-type': 'application/json',
+        authorization: `Bearer ${token}`,
+        ...(init?.headers ?? {}),
+      },
+      signal: AbortSignal.timeout(6000),
+    });
+  } catch {
+    throw new ApiError('service_unavailable', 'The VPN node did not answer. Try again in a moment.');
+  }
+  const body = (await response.json().catch(() => null)) as (T & { error?: string }) | null;
+  if (!response.ok || !body) {
+    throw new ApiError(
+      response.status === 401 ? 'service_unavailable' : 'upstream_error',
+      response.status === 401
+        ? 'The VPN node rejected the control-plane credentials.'
+        : `The VPN node refused the request${body?.error ? `: ${body.error}` : '.'}`,
+    );
+  }
+  return body;
+}
+
+async function snapshot(spec: { agentUrl?: string | null }): Promise<AgentSnapshot> {
+  const base = agentUrlFor(spec);
+  const [state, health] = await Promise.all([
+    agentFetch<{ publicKey: string | null; peers: AgentPeer[] }>(base, '/peers'),
+    agentFetch<{ publicKey: string | null; egressIp: string | null; city: string | null }>(base, '/health').catch(
+      () => null,
+    ),
+  ]);
+  return {
+    publicKey: state.publicKey ?? health?.publicKey ?? null,
+    egressIp: health?.egressIp ?? null,
+    city: health?.city ?? null,
+    peers: state.peers,
+  };
+}
+
+function toState(spec: PeerSpec, snap: AgentSnapshot): PeerState {
+  const peer = snap.peers.find((entry) => entry.publicKey === spec.publicKey) ?? null;
+  return {
+    deviceId: spec.deviceId,
+    serverId: spec.serverId,
+    confirmed: peer !== null,
+    simulated: false,
+    handshake: peer && peer.latestHandshakeSec > 0 ? new Date(peer.latestHandshakeSec * 1000).toISOString() : null,
+    serverPublicKey: snap.publicKey,
+    exitIp: snap.egressIp,
+    nodeCity: snap.city,
+  };
+}
+
+function simulatedState(spec: PeerSpec): PeerState {
   return {
     deviceId: spec.deviceId,
     serverId: spec.serverId,
     confirmed: false,
     simulated: true,
     handshake: null,
+    serverPublicKey: null,
+    exitIp: null,
+    nodeCity: null,
   };
+}
+
+export async function provisionPeer(spec: PeerSpec): Promise<PeerState> {
+  if (mode() === 'live') {
+    const base = agentUrlFor(spec);
+    await agentFetch(base, '/peers', {
+      method: 'POST',
+      body: JSON.stringify({ publicKey: spec.publicKey, allowedIp: spec.assignedIp }),
+    });
+    const state = toState(spec, await snapshot(spec));
+    if (!state.confirmed) {
+      throw new ApiError('upstream_error', 'The VPN node did not keep the peer it was given.');
+    }
+    return state;
+  }
+  return simulatedState(spec);
 }
 
 export async function revokePeer(spec: PeerSpec): Promise<PeerState> {
   if (mode() === 'live') {
-    throw new Error('Live node agent is not implemented yet.');
+    const base = agentUrlFor(spec);
+    await agentFetch(base, `/peers/${encodeURIComponent(spec.publicKey)}`, { method: 'DELETE' });
+    return toState(spec, await snapshot(spec));
   }
-  return {
-    deviceId: spec.deviceId,
-    serverId: spec.serverId,
-    confirmed: false,
-    simulated: true,
-    handshake: null,
-  };
+  return simulatedState(spec);
 }
 
+/**
+ * Asks the node whether this peer is provisioned and, if it is not, provisions
+ * it. `handshake` is set only when the node has actually completed a handshake.
+ */
 export async function connectPeer(spec: PeerSpec): Promise<PeerState> {
+  if (mode() === 'simulated') return simulatedState(spec);
+  const current = toState(spec, await snapshot(spec));
+  if (current.confirmed) return current;
   return provisionPeer(spec);
 }
 
-/** Simulated fleet snapshot for the operator console. */
-export function fleet(nodes: { id: string; city: string; load_pct: number; status: string }[]): FleetNode[] {
-  return nodes.map((node) => ({
+/** Real node health for the operator console. */
+export async function fleet(
+  nodes: { id: string; city: string; load_pct: number; status: string; agent_url?: string | null }[],
+): Promise<FleetNode[]> {
+  if (mode() === 'simulated') {
+    return nodes.map((node) => ({
+      serverId: node.id,
+      city: node.city,
+      loadPct: node.load_pct,
+      status: (node.status as FleetNode['status']) ?? 'online',
+      peers: 0,
+    }));
+  }
+  // One agent can back several catalogue rows in a single-node deployment, so
+  // the console reports each real node once, under the name it reports itself.
+  const byAgent = new Map<string, (typeof nodes)[number]>();
+  const unresolved: (typeof nodes)[number][] = [];
+  for (const node of nodes) {
+    try {
+      const url = agentUrlFor({ agentUrl: node.agent_url });
+      if (!byAgent.has(url)) byAgent.set(url, node);
+    } catch {
+      unresolved.push(node);
+    }
+  }
+
+  const live = await Promise.all(
+    [...byAgent.entries()].map(async ([url, node]) => {
+      try {
+        const health = await agentFetch<{ peers: number; capacity: number; city: string | null }>(url, '/health');
+        const capacity = health.capacity || 250;
+        return {
+          serverId: node.id,
+          city: health.city ?? node.city,
+          loadPct: Math.min(100, Math.round((health.peers / capacity) * 100)),
+          status: 'online' as const,
+          peers: health.peers,
+        };
+      } catch {
+        return { serverId: node.id, city: node.city, loadPct: 0, status: 'offline' as const, peers: 0 };
+      }
+    }),
+  );
+
+  const missing = unresolved.map((node) => ({
     serverId: node.id,
     city: node.city,
-    loadPct: node.load_pct,
-    status: (node.status as FleetNode['status']) ?? 'online',
+    loadPct: 0,
+    status: 'offline' as const,
+    peers: 0,
   }));
+
+  return [...live, ...missing];
 }
 
-/** Simulated autonomous-agent run. Every step is reported as simulated. */
+/**
+ * Autonomous-agent drills. These are scenarios for operators to watch, not
+ * actions on the fleet, so they stay simulated and say so.
+ */
 export function runOpsAction(action: OpsAction): OpsOutcome {
   const steps: OpsOutcome['steps'] =
     action === 'traffic_spike'

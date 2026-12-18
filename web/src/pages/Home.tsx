@@ -68,9 +68,10 @@ export default function Home() {
   const hint = busy
     ? 'Probing nodes: load, packet loss, BGP congestion…'
     : connected
-      ? `Smart Route: ${route.entry.city} · ${route.entry.latencyMs} ms for ${route.activity.toLowerCase()} on ${route.protocol}${
+      ? tunnel?.note ??
+        `Smart Route: ${route.entry.city} · ${route.entry.latencyMs} ms for ${route.activity.toLowerCase()} on ${route.protocol}${
           route.multiHop ? `, multi-hop via ${route.exit.city}` : ''
-        }. Simulated node agent — no live node confirmed this peer, so traffic is not actually tunnelled.`
+        }.`
       : 'Smart Route picks the fastest node for streaming, gaming or browsing.';
 
   return (
@@ -90,11 +91,20 @@ export default function Home() {
       <div className="ctr">
         {connected && <div className="tm">{duration(elapsed)}</div>}
         <div className={`st${connected ? ' on' : ''}`}>
-          {connected ? <>Status: <b>Connected</b></> : busy ? 'Connecting…' : 'Disconnected'}
+          {connected ? (
+            <>Status: <b>{tunnel?.protected ? 'Protected' : 'Connected'}</b></>
+          ) : busy ? (
+            'Connecting…'
+          ) : (
+            'Disconnected'
+          )}
         </div>
+        {connected && !tunnel?.protected && !tunnel?.simulated && (
+          <div className="ip">Awaiting handshake</div>
+        )}
         {connected && tunnel?.exitIp && (
           <div className="ip">
-            Exit IP {tunnel.exitIp} <SimTag />
+            Exit IP {tunnel.exitIp} {tunnel.simulated && <SimTag />}
           </div>
         )}
       </div>
