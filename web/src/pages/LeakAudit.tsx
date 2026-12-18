@@ -3,7 +3,13 @@ import { useNavigate } from 'react-router-dom';
 import { api, describeError, type ThreatStats } from '../api/vaultis';
 import { ErrorNote } from '../components/ui';
 
-type CheckState = 'pass' | 'fail' | 'unknown';
+/**
+ * `note` is a measured fact that is expected outside a tunnel (this browser's
+ * own address, its own resolver). Only `fail` means something is actually
+ * leaking: a second address, or the node's resolver not being used when the
+ * traffic does leave through the node.
+ */
+type CheckState = 'pass' | 'fail' | 'note' | 'unknown';
 type Check = { id: string; label: string; value: string; state: CheckState };
 
 type Audit = {
@@ -112,6 +118,8 @@ export default function LeakAudit() {
       const exit = node?.egressIp ?? null;
       const tunneled = publicIp && exit ? publicIp === exit : null;
 
+      // A second address is a real leak. The same address HTTP already showed
+      // is not: WebRTC revealed nothing new, so outside a tunnel it is a note.
       const webrtcState: CheckState =
         webrtc.gathered === 0
           ? 'unknown'
@@ -120,7 +128,7 @@ export default function LeakAudit() {
             : webrtc.external === publicIp
               ? tunneled
                 ? 'pass'
-                : 'fail'
+                : 'note'
               : 'fail';
 
       const checks: Check[] = [
@@ -130,9 +138,9 @@ export default function LeakAudit() {
           value: publicIp
             ? tunneled
               ? `${publicIp} · the node's exit address`
-              : `${publicIp} · visible to every site you open`
+              : `${publicIp} · this browser's own address, visible to every site`
             : 'the check service could not be reached',
-          state: publicIp ? (tunneled ? 'pass' : 'fail') : 'unknown',
+          state: publicIp ? (tunneled ? 'pass' : 'note') : 'unknown',
         },
         {
           id: 'webrtc',
@@ -153,9 +161,11 @@ export default function LeakAudit() {
           value: !v6
             ? 'the IPv6 probe did not answer'
             : ipv6
-              ? `${ipv6} · exposed`
+              ? tunneled
+                ? `${ipv6} · exposed through the tunnel`
+                : `${ipv6} · this browser's own address`
               : 'no IPv6 address returned',
-          state: !v6 ? 'unknown' : ipv6 ? 'fail' : 'pass',
+          state: !v6 ? 'unknown' : ipv6 ? (tunneled ? 'fail' : 'note') : 'pass',
         },
         {
           id: 'dns',
@@ -165,7 +175,7 @@ export default function LeakAudit() {
               ? `${dns.name ?? 'resolver'} · answered on the node`
               : `${dns.name ?? 'resolver'} · ${dns.ip} answers your lookups`
             : 'the resolver check could not be reached',
-          state: dns ? (exit && dns.ip === exit ? 'pass' : 'fail') : 'unknown',
+          state: dns ? (exit && dns.ip === exit ? 'pass' : tunneled ? 'fail' : 'note') : 'unknown',
         },
       ];
 
@@ -201,11 +211,12 @@ export default function LeakAudit() {
         )}
 
         {audit?.tunneled === false && (
-          <div className="state err">
-            <span className="sp">⚠</span>
+          <div className="state">
+            <span className="sp">✦</span>
             <span>
-              <b>Exposed.</b> Sites see {audit.publicIp}. This browser is not inside a Vaultis tunnel, so nothing is
-              hidden right now.
+              <b>No tunnel on this browser.</b> Sites see {audit.publicIp} — this browser&apos;s own address — so
+              nothing here is hidden from them. That is expected: a browser tab cannot tunnel itself. Your devices get
+              a WireGuard configuration instead.
             </span>
           </div>
         )}
@@ -226,7 +237,7 @@ export default function LeakAudit() {
           {(audit?.checks ?? []).map((check) => (
             <div className="chk" key={check.id}>
               {check.state === 'fail' ? '⚠' : check.state === 'pass' ? '✓' : '·'} {check.label}
-              <span className={check.state === 'fail' ? 'bad' : check.state === 'unknown' ? 'warn' : ''}>
+              <span className={check.state === 'fail' ? 'bad' : check.state === 'pass' ? '' : 'warn'}>
                 {check.value}
               </span>
             </div>
