@@ -53,22 +53,32 @@ export default function ThreatShield() {
       ) : stats.error && !stats.data ? (
         <ErrorNote message={stats.error} onRetry={stats.reload} />
       ) : (
-        <div className="stat">
-          <div>
-            <b>{stats.data?.blockedToday ?? 0}</b>blocked today
+        <>
+          <div className="stat">
+            <div>
+              <b>{stats.data?.node.blockedQueries ?? 0}</b>blocked on the node
+            </div>
+            <div>
+              <b>{stats.data?.node.blocklist ?? 0}</b>blocked domains
+            </div>
+            <div>
+              <b>{stats.data?.dnsCheckMs ?? '—'} ms</b>DNS answer
+            </div>
           </div>
-          <div>
-            <b>{stats.data?.zeroDay ?? 0}</b>zero-day
+          <div className="sub">
+            {stats.data?.node.reachable && stats.data.node.enabled
+              ? `Ads and trackers are refused by DNS on the ${stats.data.node.city ?? 'Vaultis'} node, for every device connected through its tunnel. Counted since the node started.`
+              : 'The node did not report its resolver, so nothing is being blocked right now.'}
           </div>
-          <div>
-            <b>{stats.data?.dnsCheckMs ?? 0} ms</b>DNS check
-          </div>
-        </div>
+        </>
       )}
 
       <div className="two">
         <div className="col">
           <div className="h3">Live feed</div>
+          <div className="sub">
+            {stats.data?.blockedToday ?? 0} AI verdicts today · {stats.data?.zeroDay ?? 0} zero-day
+          </div>
           <div className="log">
             {events.length === 0 ? (
               <div>
@@ -92,8 +102,8 @@ export default function ThreatShield() {
             <span className="sp">✦</span>
             <span>
               Our DNS resolver scores domain structure, certificate anomalies and registration age in
-              milliseconds, so new phishing and command-and-control sites are blocked before they reach any
-              public list. <SimTag label="Simulated resolver" />
+              milliseconds, so new phishing and command-and-control sites are caught before they reach any public
+              list. <SimTag label="Verdict only" />
             </span>
           </div>
 
@@ -118,7 +128,7 @@ export default function ThreatShield() {
               <span className="sp">{verdict.verdict === 'blocked' ? '⚠' : '✓'}</span>
               <span>
                 <b>{verdict.domain}</b> — {verdict.category}. {verdict.reason}{' '}
-                {verdict.enforced ? '' : 'The verdict is real; blocking is not applied yet because no live resolver is wired.'}
+                {verdict.enforced ? '' : 'The verdict is real; it is not pushed to the node, which blocks its own list.'}
               </span>
             </div>
           )}

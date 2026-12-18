@@ -146,7 +146,19 @@ export type ThreatStats = {
   blockedToday: number;
   zeroDay: number;
   categories: { category: string; count: number }[];
-  dnsCheckMs: number;
+  /** Real round trip of a DNS answer on the node; null when it did not answer. */
+  dnsCheckMs: number | null;
+  node: {
+    reachable: boolean;
+    enabled: boolean;
+    address: string | null;
+    city: string | null;
+    blocklist: number;
+    blockedQueries: number;
+    topBlocked: { domain: string; count: number }[];
+    /** The address a device inside the node's tunnel is seen as. */
+    egressIp: string | null;
+  };
   simulated: boolean;
 };
 

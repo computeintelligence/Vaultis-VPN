@@ -55,6 +55,17 @@ a device does, with the config the app issues.
   marks the row revoked, and errors if the node still lists it. Deleting a profile
   cascades its device rows but does not touch the node, so remove those peers with
   `docker exec vaultis-wg-node-1 wg set wg0 peer <key> remove`.
+- **The node blocks ads at DNS.** The `wg-node` container runs dnsmasq on
+  `10.66.0.1:53` with the blocklist kept in the environment config, and the API
+  puts that address in every config it issues (`buildConfig`'s `dns`, taken from
+  the node's own `/health`), so a connected device's lookups — and its ad
+  blocking — stay inside the tunnel. Blocked domains answer `0.0.0.0`/`::` for
+  the domain and all subdomains; the counts on Threat Shield are read from
+  dnsmasq's log through the agent's `/dns/stats`. A device issued before the
+  blocker existed keeps its old resolver until its keys are rotated.
+- **A browser tab cannot be tunnelled.** The Leak Audit measures the browser's
+  real address (IP echo, STUN, resolver) and reports "Exposed" unless that
+  address equals the node's egress IP. Keep it measured; do not script a pass.
 - **Privacy invariants**: no browsing history, source IPs, connection timestamps or
   traffic volumes are stored. `threat_counters` is `(day, category, count)` only.
   The Threat Shield feed and the assistant chat live in `web/src/session/store.ts`,

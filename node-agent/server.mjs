@@ -8,16 +8,19 @@
  * handshake.
  *
  * Endpoints (all require `Authorization: Bearer $NODE_AGENT_TOKEN`):
- *   GET    /health         interface, node public key, listen port, egress IP
+ *   GET    /health         interface, node public key, listen port, egress IP, DNS
  *   GET    /peers          every peer with its latest handshake and byte counts
  *   POST   /peers          add a peer: { publicKey, allowedIp }
  *   DELETE /peers/:key     remove a peer
+ *   GET    /dns/stats      the node's ad/tracker blocker: blocklist, blocked queries
  *
- * The interface itself (keys, address, NAT) is set up by the container
- * entrypoint before this process starts.
+ * The interface itself (keys, address, NAT) and the DNS blocker are set up by
+ * the container entrypoint before this process starts.
  */
 import { createServer } from 'node:http';
 import { execFile } from 'node:child_process';
+import { readFile } from 'node:fs/promises';
+import { createSocket } from 'node:dgram';
 
 const IFACE = process.env.NODE_INTERFACE || 'wg0';
 const AGENT_PORT = Number(process.env.NODE_AGENT_PORT || 51821);
@@ -25,6 +28,11 @@ const TOKEN = process.env.NODE_AGENT_TOKEN || '';
 const KEEPALIVE = Number(process.env.NODE_PEER_KEEPALIVE || 25);
 const PEER_CAPACITY = Number(process.env.NODE_PEER_CAPACITY || 250);
 const CITY = process.env.NODE_CITY || null;
+/** Address inside the tunnel where the node's DNS blocker answers, if installed. */
+const DNS_ADDR = process.env.NODE_DNS_ADDR || '';
+const DNS_LOG = process.env.NODE_DNS_LOG || '/var/log/vaultis-dns.log';
+const DNS_BLOCKLIST = process.env.NODE_DNS_BLOCKLIST || '/etc/vaultis/dns-blocklist.txt';
+const DNS_LOG_TAIL = 512 * 1024;
 
 let egressIp = null;
 
@@ -81,6 +89,93 @@ async function refreshEgressIp() {
   }
 }
 
+/** How many domains the node's blocklist carries (0 when it is not installed). */
+async function blocklistSize() {
+  try {
+    const text = await readFile(DNS_BLOCKLIST, 'utf8');
+    return text.split('\n').filter((line) => {
+      const trimmed = line.trim();
+      return trimmed.length > 0 && !trimmed.startsWith('#');
+    }).length;
+  } catch {
+    return 0;
+  }
+}
+
+/**
+ * Blocked answers dnsmasq wrote to its query log, newest last. Each blocked
+ * query is logged as `config <domain> is 0.0.0.0`, which is exactly the answer
+ * a connected device received.
+ */
+async function blockedQueries() {
+  let raw = '';
+  try {
+    const text = await readFile(DNS_LOG, 'utf8');
+    raw = text.length > DNS_LOG_TAIL ? text.slice(-DNS_LOG_TAIL) : text;
+  } catch {
+    return { total: 0, top: [] };
+  }
+  const counts = new Map();
+  let total = 0;
+  for (const line of raw.split('\n')) {
+    const match = line.match(/\bconfig (\S+) is (?:0\.0\.0\.0|::)\s*$/);
+    if (!match) continue;
+    total += 1;
+    counts.set(match[1], (counts.get(match[1]) || 0) + 1);
+  }
+  const top = [...counts.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 6)
+    .map(([domain, count]) => ({ domain, count }));
+  return { total, top };
+}
+
+/** One A query packet, enough to time the node's own resolver. */
+function dnsQuery(domain) {
+  const header = Buffer.alloc(12);
+  header.writeUInt16BE(Math.floor(Math.random() * 65535), 0);
+  header.writeUInt16BE(0x0100, 2);
+  header.writeUInt16BE(1, 4);
+  const labels = domain
+    .split('.')
+    .filter(Boolean)
+    .map((label) => {
+      const bytes = Buffer.from(label, 'ascii');
+      return Buffer.concat([Buffer.from([bytes.length]), bytes]);
+    });
+  return Buffer.concat([header, ...labels, Buffer.from([0, 0, 1, 0, 1])]);
+}
+
+/** Real round trip of a DNS answer from this node, in milliseconds. */
+function dnsLatency() {
+  if (!DNS_ADDR) return Promise.resolve(null);
+  const socket = createSocket('udp4');
+  const started = Date.now();
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (value) => {
+      if (settled) return;
+      settled = true;
+      try {
+        socket.close();
+      } catch {
+        // already closed
+      }
+      resolve(value);
+    };
+    const timer = setTimeout(() => finish(null), 2000);
+    socket.on('message', () => {
+      clearTimeout(timer);
+      finish(Date.now() - started);
+    });
+    socket.on('error', () => {
+      clearTimeout(timer);
+      finish(null);
+    });
+    socket.send(dnsQuery('example.com'), 53, DNS_ADDR);
+  });
+}
+
 function json(res, status, body) {
   const payload = JSON.stringify(body);
   res.writeHead(status, { 'content-type': 'application/json', 'content-length': Buffer.byteLength(payload) });
@@ -122,6 +217,21 @@ async function handle(req, res) {
       city: CITY,
       peers: state.peers.length,
       capacity: PEER_CAPACITY,
+      dns: DNS_ADDR ? { address: DNS_ADDR, blocklist: await blocklistSize() } : null,
+    });
+  }
+
+  if (req.method === 'GET' && url.pathname === '/dns/stats') {
+    const [blocklist, blocked, latencyMs] = await Promise.all([blocklistSize(), blockedQueries(), dnsLatency()]);
+    return json(res, 200, {
+      ok: true,
+      enabled: Boolean(DNS_ADDR),
+      address: DNS_ADDR || null,
+      city: CITY,
+      blocklist,
+      blockedQueries: blocked.total,
+      topBlocked: blocked.top,
+      latencyMs,
     });
   }
 

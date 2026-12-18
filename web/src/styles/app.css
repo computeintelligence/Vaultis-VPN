@@ -109,3 +109,8 @@ body{padding:0}
 .inline{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .growx{flex:1;min-width:0}
 .screen-reader{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+
+/* Leak audit results are measured, so a failed check must not render green. */
+.chk span{max-width:62%;text-align:right}
+.chk span.bad{color:var(--bad)}
+.chk span.warn{color:var(--mut)}

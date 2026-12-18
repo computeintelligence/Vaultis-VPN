@@ -41,6 +41,23 @@ export type PeerState = {
   exitIp: string | null;
   /** The node's own city, so the screen can name where traffic really exits. */
   nodeCity: string | null;
+  /** The node's ad/tracker resolver inside the tunnel, when it runs one. */
+  dnsAddress: string | null;
+};
+
+/** Real numbers from the node's DNS blocker (ads and trackers). */
+export type DnsShield = {
+  /** True when the node answered at all. */
+  reachable: boolean;
+  enabled: boolean;
+  address: string | null;
+  city: string | null;
+  blocklist: number;
+  blockedQueries: number;
+  topBlocked: { domain: string; count: number }[];
+  latencyMs: number | null;
+  /** The node's egress address: the IP a connected device is seen as. */
+  egressIp: string | null;
 };
 
 export type FleetNode = {
@@ -84,6 +101,7 @@ type AgentSnapshot = {
   publicKey: string | null;
   egressIp: string | null;
   city: string | null;
+  dnsAddress: string | null;
   peers: AgentPeer[];
 };
 
@@ -120,14 +138,18 @@ async function snapshot(spec: { agentUrl?: string | null }): Promise<AgentSnapsh
   const base = agentUrlFor(spec);
   const [state, health] = await Promise.all([
     agentFetch<{ publicKey: string | null; peers: AgentPeer[] }>(base, '/peers'),
-    agentFetch<{ publicKey: string | null; egressIp: string | null; city: string | null }>(base, '/health').catch(
-      () => null,
-    ),
+    agentFetch<{
+      publicKey: string | null;
+      egressIp: string | null;
+      city: string | null;
+      dns: { address: string; blocklist: number } | null;
+    }>(base, '/health').catch(() => null),
   ]);
   return {
     publicKey: state.publicKey ?? health?.publicKey ?? null,
     egressIp: health?.egressIp ?? null,
     city: health?.city ?? null,
+    dnsAddress: health?.dns?.address ?? null,
     peers: state.peers,
   };
 }
@@ -143,6 +165,7 @@ function toState(spec: PeerSpec, snap: AgentSnapshot): PeerState {
     serverPublicKey: snap.publicKey,
     exitIp: snap.egressIp,
     nodeCity: snap.city,
+    dnsAddress: snap.dnsAddress,
   };
 }
 
@@ -156,6 +179,7 @@ function simulatedState(spec: PeerSpec): PeerState {
     serverPublicKey: null,
     exitIp: null,
     nodeCity: null,
+    dnsAddress: null,
   };
 }
 
@@ -193,6 +217,55 @@ export async function connectPeer(spec: PeerSpec): Promise<PeerState> {
   const current = toState(spec, await snapshot(spec));
   if (current.confirmed) return current;
   return provisionPeer(spec);
+}
+
+const NO_DNS_SHIELD: DnsShield = {
+  reachable: false,
+  enabled: false,
+  address: null,
+  city: null,
+  blocklist: 0,
+  blockedQueries: 0,
+  topBlocked: [],
+  latencyMs: null,
+  egressIp: null,
+};
+
+/**
+ * The node's own DNS blocker, as it reports itself. Ads and trackers are
+ * answered with 0.0.0.0 for every device connected through the node, so the
+ * counts here are queries that were really refused — not a simulated feed.
+ */
+export async function dnsShield(): Promise<DnsShield> {
+  if (mode() === 'simulated') return NO_DNS_SHIELD;
+  try {
+    const base = agentUrlFor({});
+    const [stats, health] = await Promise.all([
+      agentFetch<{
+        enabled: boolean;
+        address: string | null;
+        city: string | null;
+        blocklist: number;
+        blockedQueries: number;
+        topBlocked: { domain: string; count: number }[];
+        latencyMs: number | null;
+      }>(base, '/dns/stats'),
+      agentFetch<{ egressIp: string | null }>(base, '/health').catch(() => null),
+    ]);
+    return {
+      reachable: true,
+      enabled: stats.enabled,
+      address: stats.address,
+      city: stats.city ?? null,
+      blocklist: stats.blocklist ?? 0,
+      blockedQueries: stats.blockedQueries ?? 0,
+      topBlocked: stats.topBlocked ?? [],
+      latencyMs: stats.latencyMs ?? null,
+      egressIp: health?.egressIp ?? null,
+    };
+  } catch {
+    return NO_DNS_SHIELD;
+  }
 }
 
 /** Real node health for the operator console. */

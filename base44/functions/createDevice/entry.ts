@@ -91,6 +91,9 @@ export default async function createDevice(ctx: Ctx) {
     publicKey: peer.serverPublicKey ?? server.public_key,
     endpointHost: endpoint.host,
     endpointPort: endpoint.port,
+    // The node's own resolver, so the device's DNS (and ad blocking) stays
+    // inside the tunnel. Without a node there is nothing to point at.
+    dns: peer.dnsAddress ? [peer.dnsAddress] : undefined,
   });
 
   return {

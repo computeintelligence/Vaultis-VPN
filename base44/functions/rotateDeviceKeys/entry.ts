@@ -89,6 +89,7 @@ export default async function rotateDeviceKeys(ctx: Ctx) {
       publicKey: peer.serverPublicKey ?? server.public_key,
       endpointHost: endpoint.host,
       endpointPort: endpoint.port,
+      dns: peer.dnsAddress ? [peer.dnsAddress] : undefined,
     }),
     fileName: configFileName(updated.name),
     shownOnce: true,

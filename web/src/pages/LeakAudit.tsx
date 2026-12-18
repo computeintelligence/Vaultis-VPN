@@ -1,86 +1,271 @@
-import { useEffect, useRef, useState } from 'react';
-import { SimTag } from '../components/ui';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
+import { api, describeError, type ThreatStats } from '../api/vaultis';
+import { ErrorNote } from '../components/ui';
 
-const CHECKS = ['WebRTC leak', 'DNS leak', 'IPv6 exposure', 'Captive portal', 'TLS stripping'];
+type CheckState = 'pass' | 'fail' | 'unknown';
+type Check = { id: string; label: string; value: string; state: CheckState };
+
+type Audit = {
+  publicIp: string | null;
+  ipv6: string | null;
+  webrtcIp: string | null;
+  dns: { ip: string | null; name: string | null } | null;
+  node: ThreatStats['node'] | null;
+  checks: Check[];
+  /** True only when the address the world sees is the VPN node's own exit. */
+  tunneled: boolean | null;
+};
+
+type WebRtc = { external: string | null; gathered: number };
+
+async function getJson<T>(url: string, timeoutMs = 6000): Promise<T | null> {
+  try {
+    const response = await fetch(url, { signal: AbortSignal.timeout(timeoutMs), cache: 'no-store' });
+    if (!response.ok) return null;
+    return (await response.json()) as T;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The address a page could learn from a STUN round trip. A real WebRTC leak is
+ * a second address appearing here that the HTTP check did not see; when ICE
+ * gathers nothing at all the result is inconclusive, not clean.
+ */
+function webrtcAddress(): Promise<WebRtc> {
+  if (typeof RTCPeerConnection === 'undefined') return Promise.resolve({ external: null, gathered: 0 });
+  return new Promise((resolve) => {
+    let settled = false;
+    let external: string | null = null;
+    let gathered = 0;
+    let peer: RTCPeerConnection;
+    try {
+      peer = new RTCPeerConnection({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] });
+    } catch {
+      resolve({ external: null, gathered: 0 });
+      return;
+    }
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      try {
+        peer.close();
+      } catch {
+        // already closed
+      }
+      resolve({ external, gathered });
+    };
+    const timer = window.setTimeout(finish, 5000);
+    peer.onicecandidate = (event) => {
+      const candidate = event.candidate?.candidate;
+      if (!candidate) {
+        window.clearTimeout(timer);
+        finish();
+        return;
+      }
+      gathered += 1;
+      const parts = candidate.split(' ');
+      const address = parts[4];
+      const type = parts[7];
+      if (type === 'srflx' && address) external = address;
+    };
+    peer.createDataChannel('probe');
+    void peer
+      .createOffer()
+      .then((offer) => peer.setLocalDescription(offer))
+      .catch(() => {
+        window.clearTimeout(timer);
+        finish();
+      });
+  });
+}
 
 export default function LeakAudit() {
-  const [results, setResults] = useState<string[]>([]);
+  const navigate = useNavigate();
+  const [audit, setAudit] = useState<Audit | null>(null);
   const [running, setRunning] = useState(false);
-  const [hostile, setHostile] = useState(false);
-  const timers = useRef<number[]>([]);
+  const [error, setError] = useState<string | null>(null);
+  const started = useRef(false);
 
   useEffect(() => {
     document.title = 'Leak Audit · Vaultis';
   }, []);
 
-  useEffect(
-    () => () => {
-      timers.current.forEach((timer) => window.clearTimeout(timer));
-    },
-    [],
-  );
-
-  function run() {
-    timers.current.forEach((timer) => window.clearTimeout(timer));
-    timers.current = [];
-    setResults([]);
+  const run = useCallback(async () => {
     setRunning(true);
+    setError(null);
+    try {
+      const [v4, v6, webrtc, dnsAnswer, stats] = await Promise.all([
+        getJson<{ ip: string }>('https://api.ipify.org?format=json'),
+        getJson<{ ip: string }>('https://api64.ipify.org?format=json'),
+        webrtcAddress(),
+        getJson<{ dns: { ip: string; geo: string } }>('https://edns.ip-api.com/json'),
+        api.getThreatStats().catch(() => null),
+      ]);
 
-    CHECKS.forEach((check, index) => {
-      const timer = window.setTimeout(() => {
-        setResults((current) => [...current, check]);
-        if (index === CHECKS.length - 1) setRunning(false);
-      }, 450 * (index + 1));
-      timers.current.push(timer);
-    });
-  }
+      const publicIp = v4?.ip?.trim() || null;
+      const ipv6 = v6?.ip?.includes(':') ? v6.ip.trim() : null;
+      const dns = dnsAnswer?.dns?.ip ? { ip: dnsAnswer.dns.ip, name: dnsAnswer.dns.geo ?? null } : null;
+      const node = stats?.node ?? null;
+      const exit = node?.egressIp ?? null;
+      const tunneled = publicIp && exit ? publicIp === exit : null;
+
+      const webrtcState: CheckState =
+        webrtc.gathered === 0
+          ? 'unknown'
+          : !webrtc.external
+            ? 'pass'
+            : webrtc.external === publicIp
+              ? tunneled
+                ? 'pass'
+                : 'fail'
+              : 'fail';
+
+      const checks: Check[] = [
+        {
+          id: 'public',
+          label: 'Public IP',
+          value: publicIp
+            ? tunneled
+              ? `${publicIp} · the node's exit address`
+              : `${publicIp} · visible to every site you open`
+            : 'the check service could not be reached',
+          state: publicIp ? (tunneled ? 'pass' : 'fail') : 'unknown',
+        },
+        {
+          id: 'webrtc',
+          label: 'WebRTC',
+          value:
+            webrtc.gathered === 0
+              ? 'ICE gathering returned nothing, so this is unchecked'
+              : webrtc.external
+                ? webrtc.external === publicIp
+                  ? `reveals ${webrtc.external}, the same address as HTTP`
+                  : `reveals ${webrtc.external}, a second address`
+                : 'no external address gathered',
+          state: webrtcState,
+        },
+        {
+          id: 'ipv6',
+          label: 'IPv6',
+          value: !v6
+            ? 'the IPv6 probe did not answer'
+            : ipv6
+              ? `${ipv6} · exposed`
+              : 'no IPv6 address returned',
+          state: !v6 ? 'unknown' : ipv6 ? 'fail' : 'pass',
+        },
+        {
+          id: 'dns',
+          label: 'DNS resolver',
+          value: dns
+            ? exit && dns.ip === exit
+              ? `${dns.name ?? 'resolver'} · answered on the node`
+              : `${dns.name ?? 'resolver'} · ${dns.ip} answers your lookups`
+            : 'the resolver check could not be reached',
+          state: dns ? (exit && dns.ip === exit ? 'pass' : 'fail') : 'unknown',
+        },
+      ];
+
+      setAudit({ publicIp, ipv6, webrtcIp: webrtc.external, dns, node, checks, tunneled });
+    } catch (cause) {
+      setError(describeError(cause));
+    } finally {
+      setRunning(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (started.current) return;
+    started.current = true;
+    void run();
+  }, [run]);
+
+  const node = audit?.node ?? null;
 
   return (
     <div className="two">
       <div className="col">
-        <button type="button" className="btn" onClick={run} disabled={running}>
-          {running ? 'Auditing…' : 'Run leak audit'}
-        </button>
+        {error && <ErrorNote message={error} onRetry={run} />}
+
+        {audit?.tunneled === true && (
+          <div className="state ok">
+            <span className="sp">✓</span>
+            <span>
+              <b>Tunneled.</b> Sites see {audit.node?.egressIp}, the address of the {audit.node?.city ?? 'Vaultis'}{' '}
+              node. Your own address is not visible to them.
+            </span>
+          </div>
+        )}
+
+        {audit?.tunneled === false && (
+          <div className="state err">
+            <span className="sp">⚠</span>
+            <span>
+              <b>Exposed.</b> Sites see {audit.publicIp}. This browser is not inside a Vaultis tunnel, so nothing is
+              hidden right now.
+            </span>
+          </div>
+        )}
+
+        {audit?.tunneled === null && (
+          <div className="state">
+            <span className="sp">✦</span>
+            <span>
+              The browser&apos;s address could not be compared with the node, so the result is unknown rather than
+              safe.
+            </span>
+          </div>
+        )}
+
+        {running && !audit && <div className="sub">Asking a public IP echo service what it sees…</div>}
+
         <div>
-          {results.map((check) => (
-            <div className="chk" key={check}>
-              ✓ {check}
-              <span>Secure</span>
+          {(audit?.checks ?? []).map((check) => (
+            <div className="chk" key={check.id}>
+              {check.state === 'fail' ? '⚠' : check.state === 'pass' ? '✓' : '·'} {check.label}
+              <span className={check.state === 'fail' ? 'bad' : check.state === 'unknown' ? 'warn' : ''}>
+                {check.value}
+              </span>
             </div>
           ))}
         </div>
-        {results.length === 0 && !running && (
-          <div className="sub">Run the audit to check this browser for leaks.</div>
-        )}
+
+        <button type="button" className="btn" onClick={run} disabled={running}>
+          {running ? 'Checking…' : 'Run check again'}
+        </button>
       </div>
 
       <div className="col">
         <div className="ai">
           <span className="sp">✦</span>
           <span>
-            Checks WebRTC, DNS, IPv6, captive portals and TLS stripping in the background and tells you in
-            plain English if a network tampers with your connection. <SimTag label="Runs in your browser" />
+            This check is measured, not scripted: it reads the address a public echo service sees, asks a STUN server
+            what a page could learn about you, and compares both with the exit address the VPN node reports.
           </span>
         </div>
-        <button
-          type="button"
-          className="btn"
-          style={{ background: 'linear-gradient(90deg,#ffc53d,#ff8a1f)', boxShadow: '0 8px 16px #ff8a1f50' }}
-          onClick={() => setHostile(true)}
-        >
-          Simulate hostile Wi-Fi
-        </button>
-        {hostile && (
-          <div className="ai">
-            <span className="sp">⚠</span>
-            <span>
-              This Wi-Fi is trying to downgrade secure connections (SSL stripping). Vaultis locked down your
-              connection and blocked it. Your data was not exposed.
-            </span>
-          </div>
-        )}
+
+        <div className="h3">A browser tab cannot tunnel itself</div>
         <div className="sub">
-          Audit results stay in this browser session. Nothing about this check is stored.
+          A VPN protects a device, not a web page. This app issues a WireGuard configuration — import it into the
+          WireGuard app on your phone, laptop or router and that device&apos;s traffic leaves from the node instead.
+          Until then this page, and the browser you are reading it in, keep your own address.
+        </div>
+        <button type="button" className="row" onClick={() => navigate('/devices')}>
+          <span className="grow">
+            <small>Next step</small>
+            <strong>Get a tunnel configuration</strong>
+          </span>
+          ›
+        </button>
+
+        <div className="sub">
+          {node?.reachable
+            ? `Ad blocking: ${node.blocklist} domains refused by the node's resolver, ${node.blockedQueries} queries blocked since it started.`
+            : 'The node did not report its resolver, so ad blocking is not in effect right now.'}{' '}
+          Nothing about this check is stored.
         </div>
       </div>
     </div>
