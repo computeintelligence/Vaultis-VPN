@@ -1,0 +1,32 @@
+{
+  "previewPort": 3000,
+  "healthPath": "/",
+  "startCommand": "docker compose -f docker-compose.base44.yml up -d",
+  "secrets": [
+    {
+      "name": "VITE_SUPABASE_URL",
+      "description": "Supabase project URL. The API resolves SUPABASE_URL from this when it is not set separately.",
+      "requiredAtBoot": true
+    },
+    {
+      "name": "SUPABASE_SERVICE_ROLE_KEY",
+      "description": "Supabase service-role key (Project settings -> API). Backend only; never shipped to the browser.",
+      "requiredAtBoot": true
+    },
+    {
+      "name": "SUPABASE_ACCESS_TOKEN",
+      "description": "Supabase personal access token, used only by the one-shot migrate service to apply schema migrations.",
+      "requiredAtBoot": true
+    },
+    {
+      "name": "CLOUDFLARE_ACCOUNT_ID",
+      "description": "Cloudflare account id for Workers AI.",
+      "requiredAtBoot": true
+    },
+    {
+      "name": "CLOUDFLARE_AI_TOKEN",
+      "description": "Cloudflare API token with Workers AI:Read. Used by the assistant and the domain classifier.",
+      "requiredAtBoot": true
+    }
+  ]
+}

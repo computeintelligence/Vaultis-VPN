@@ -1,0 +1,123 @@
+# Vaultis development stack.
+# Runs the cloned source with live reload; nothing here is a prebuilt app image.
+name: vaultis
+
+services:
+  # Applies supabase/migrations/*.sql once per boot (idempotent), then exits.
+  migrate:
+    image: node:22
+    working_dir: /workspace
+    command: ["node", "scripts/apply-migrations.mjs"]
+    volumes:
+      - ${BASE44_PROJECT_ROOT}:/workspace
+    env_file:
+      - ./.env.base44-defaults
+      - /run/base44/app.env
+    restart: "no"
+
+  # A real WireGuard node: the interface, its keys and NAT are set up by the
+  # entrypoint, and node-agent/server.mjs is the only thing the API believes.
+  wg-node:
+    build:
+      context: ${BASE44_PROJECT_ROOT}
+      dockerfile: ${BASE44_CONFIG_ROOT}/node-agent.Dockerfile
+    cap_add:
+      - NET_ADMIN
+    devices:
+      - /dev/net/tun
+    sysctls:
+      net.ipv4.ip_forward: 1
+    command: ["sh", "/usr/local/bin/node-entrypoint.sh"]
+    volumes:
+      - ${BASE44_PROJECT_ROOT}/node-agent:/agent:ro
+      - ${BASE44_CONFIG_ROOT}/node-agent-entrypoint.sh:/usr/local/bin/node-entrypoint.sh:ro
+      - node_state:/etc/wireguard
+    env_file:
+      - ./.env.base44-defaults
+      - /run/base44/app.env
+    environment:
+      - BASE44_PREVIEW_MODE
+      - NODE_INTERFACE=wg0
+      - NODE_LISTEN_PORT=51820
+      - NODE_AGENT_PORT=51821
+      - NODE_TUNNEL_ADDR=10.66.0.1/16
+      - NODE_TUNNEL_SUBNET=10.66.0.0/16
+      - NODE_CITY=Frankfurt
+    ports:
+      - "51820:51820/udp"
+    restart: on-failure
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - "node -e \"fetch('http://127.0.0.1:51821/health',{headers:{authorization:'Bearer '+process.env.NODE_AGENT_TOKEN}}).then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))\""
+      interval: 15s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
+    labels:
+      base44.project: "Vaultis node"
+      base44.kind: infra
+
+  api:
+    image: node:22
+    working_dir: /workspace/base44
+    command: ["sh", "-ec", "npm ci --no-audit --no-fund && exec npx tsx watch server.ts"]
+    volumes:
+      - ${BASE44_PROJECT_ROOT}:/workspace
+      - api_node_modules:/workspace/base44/node_modules
+    env_file:
+      - ./.env.base44-defaults
+      - /run/base44/app.env
+    environment:
+      - BASE44_PREVIEW_MODE
+      - PORT=8787
+    ports:
+      - "8787:8787"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    restart: on-failure
+    healthcheck:
+      test: ["CMD-SHELL", "node -e \"fetch('http://127.0.0.1:8787/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))\""]
+      interval: 15s
+      timeout: 5s
+      retries: 6
+      start_period: 40s
+    labels:
+      base44.project: "Vaultis API"
+      base44.kind: api
+      base44.port: "8787"
+
+  web:
+    image: node:22
+    working_dir: /workspace/web
+    command: ["sh", "-ec", "npm ci --no-audit --no-fund && exec npm run dev -- --host 0.0.0.0 --port 5173"]
+    volumes:
+      - ${BASE44_PROJECT_ROOT}:/workspace
+      - web_node_modules:/workspace/web/node_modules
+    environment:
+      - BASE44_PREVIEW_MODE
+      - BASE44_SANDBOX_HOST_DOMAIN
+      - __VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS
+      - API_URL=http://api:8787
+    ports:
+      - "3000:5173"
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: on-failure
+    healthcheck:
+      test: ["CMD-SHELL", "node -e \"fetch('http://127.0.0.1:5173/').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))\""]
+      interval: 15s
+      timeout: 5s
+      retries: 6
+      start_period: 40s
+    labels:
+      base44.project: "Vaultis"
+      base44.kind: web
+      base44.port: "3000"
+
+volumes:
+  api_node_modules:
+  web_node_modules:
+  node_state:
