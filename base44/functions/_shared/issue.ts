@@ -7,6 +7,7 @@
 import { ApiError } from './errors.ts';
 import { agentFor, type VpnNodeRow } from './nodes.ts';
 import { provisionPeer, revokePeer, type PeerState } from './nodeAgent.ts';
+import { isClientReachable, NO_REACHABLE_ENDPOINT } from './servers.ts';
 import * as db from './supabase.ts';
 import { buildConfig, configFileName, generateKeypair, randomTunnelIp } from './wireguard.ts';
 
@@ -115,22 +116,23 @@ export function allowedIpsFor(rules: string[]): string[] {
   return cidrs.length === 0 || cidrs.length > ALLOWED_IP_CAP ? ['0.0.0.0/0', '::/0'] : [...cidrs, '::/0'];
 }
 
-/** The address a client dials: the node's own, or the deployment's endpoint. */
-export async function endpointFor(node: VpnNodeRow): Promise<{ host: string; port: number }> {
-  if (node.public_ip) return { host: node.public_ip, port: node.wg_port };
+/**
+ * The address a client dials: the node's own public address, or the address the
+ * deployment publishes. A container name like `wg-node` only resolves inside
+ * this stack, so it is never put in a config: a phone would fail on it with
+ * "Unable to resolve DNS hostname".
+ */
+export function endpointFor(node: VpnNodeRow): { host: string; port: number } {
   const envHost = process.env.NODE_ENDPOINT_HOST?.trim();
-  if (envHost) {
-    const envPort = Number(process.env.NODE_ENDPOINT_PORT ?? '');
-    return { host: envHost, port: Number.isFinite(envPort) && envPort > 0 ? envPort : node.wg_port };
+  const envPort = Number(process.env.NODE_ENDPOINT_PORT ?? '');
+  if (isClientReachable(node.public_ip)) return { host: node.public_ip!.trim(), port: node.wg_port };
+  if (isClientReachable(envHost)) {
+    return { host: envHost!, port: Number.isFinite(envPort) && envPort > 0 ? envPort : node.wg_port };
   }
-  if (node.server_id) {
-    const row = await db.selectOne<{ endpoint_host: string; endpoint_port: number }>(
-      'servers',
-      `id=eq.${db.eq(node.server_id)}&select=endpoint_host,endpoint_port`,
-    );
-    if (row) return { host: row.endpoint_host, port: row.endpoint_port };
-  }
-  throw new ApiError('service_unavailable', 'That node has no public address yet, so no config can be issued.');
+  throw new ApiError(
+    'service_unavailable',
+    `${node.name} has no public address, so a phone or laptop cannot reach the tunnel. ${NO_REACHABLE_ENDPOINT}`,
+  );
 }
 
 /** The node's real key; the catalogue's key is only a stand-in when it has none. */
@@ -161,6 +163,8 @@ export type IssuedDevice = {
   fileName: string;
   peer: PeerState;
   dns: string[];
+  /** The address the device dials; the config is built around it. */
+  endpoint: { host: string; port: number };
 };
 
 export async function issueDevice(input: {
@@ -171,6 +175,9 @@ export async function issueDevice(input: {
   enableAiDns: boolean;
   splitRules?: string[];
 }): Promise<IssuedDevice> {
+  // Resolved before anything is written: a node a device cannot reach must not
+  // leave a half-issued device or a peer behind.
+  const endpoint = endpointFor(input.node);
   const keys = generateKeypair();
   const assignedIp = await uniqueIp();
   const splitRules = input.splitRules ?? [];
@@ -211,7 +218,6 @@ export async function issueDevice(input: {
     provision_status: peer.confirmed ? 'provisioned' : 'simulated',
   });
 
-  const endpoint = await endpointFor(input.node);
   const dns = dnsFor(input.enableAiDns, peer);
   const config = buildConfig({
     privateKey: keys.privateKey,
@@ -231,6 +237,7 @@ export async function issueDevice(input: {
     fileName: configFileName(input.deviceName),
     peer,
     dns,
+    endpoint,
   };
 }
 
@@ -254,6 +261,9 @@ export async function reissueDevice(input: {
   enableAiDns: boolean;
   splitRules?: string[];
 }): Promise<IssuedDevice> {
+  // Resolved before the old key is touched: a node a device cannot reach must
+  // not leave the device with no working key at all.
+  const endpoint = endpointFor(input.node);
   // Fails closed: if the old key cannot be removed, no new one is issued, so a
   // device can never end up with two working keys.
   await revokePeer({
@@ -295,7 +305,6 @@ export async function reissueDevice(input: {
     revoked_at: null,
   });
 
-  const endpoint = await endpointFor(input.node);
   const dns = dnsFor(input.enableAiDns, peer);
   const config = buildConfig({
     privateKey: keys.privateKey,
@@ -315,5 +324,6 @@ export async function reissueDevice(input: {
     fileName: configFileName(input.device.name),
     peer,
     dns,
+    endpoint,
   };
 }

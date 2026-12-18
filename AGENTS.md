@@ -46,8 +46,11 @@ a device does, with the config the app issues.
   `connectTunnel` reports `protected: true` only when the node lists the peer **and**
   reports a handshake — a peer that was merely created is not protection. When a
   config is built, the node's own public key overrides `servers.public_key`, and the
-  client endpoint comes from `NODE_ENDPOINT_HOST`/`NODE_ENDPOINT_PORT` (default
-  `wg-node:51820`, reachable only inside this compose network). `NODE_AGENT_MODE=simulated`
+  client endpoint is the node's `public_ip`, else `NODE_ENDPOINT_HOST`/`NODE_ENDPOINT_PORT`.
+  An internal name such as the stack default `wg-node` is refused — a phone fails on it
+  with "Unable to resolve DNS hostname" — so issuing a device returns a clear error
+  until a node has a public address (register one with its IP under Network Ops → Add
+  Node, or set `NODE_ENDPOINT_HOST`). `NODE_AGENT_MODE=simulated`
   turns all of that off without code changes and every affected screen says so.
   Multi-hop keeps entry and exit distinct: the Servers screen swaps them, and
   `assistantApply` picks another exit and says so.

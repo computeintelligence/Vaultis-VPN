@@ -79,6 +79,8 @@ export type Overview = {
 
 export type ServerList = {
   servers: Server[];
+  /** The real exit nodes a device can be issued from. */
+  nodes: VpnNode[];
   recommended: string;
   recommendedId: string;
   activity: Activity;
@@ -134,6 +136,8 @@ export type IssuedDevice = {
   /** PNG data URL of the same configuration, for the mobile apps to scan. */
   qrDataUrl?: string;
   dns?: string[];
+  /** The address the device dials. */
+  endpoint?: { host: string; port: number };
 };
 
 export type SplitTunnel = {

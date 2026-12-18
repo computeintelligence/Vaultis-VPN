@@ -1,8 +1,10 @@
 import { requireUser } from '../_shared/auth.ts';
 import type { Ctx } from '../_shared/context.ts';
 import { ApiError } from '../_shared/errors.ts';
+import { endpointFor } from '../_shared/issue.ts';
 import { isSimulated, provisionPeer, type PeerState } from '../_shared/nodeAgent.ts';
-import { clientEndpoint, findServerRow } from '../_shared/servers.ts';
+import type { VpnNodeRow } from '../_shared/nodes.ts';
+import { configEndpoint, findServerRow } from '../_shared/servers.ts';
 import * as db from '../_shared/supabase.ts';
 import { object, oneOf, optionalStr, str } from '../_shared/validate.ts';
 import { buildConfig, configFileName, generateKeypair, randomTunnelIp } from '../_shared/wireguard.ts';
@@ -42,13 +44,16 @@ export default async function createDevice(ctx: Ctx) {
   }
 
   const server = await findServerRow(serverId ?? 'fra-1');
+  const node = await db.selectOne<VpnNodeRow>(
+    'vpn_nodes',
+    `server_id=eq.${db.eq(server.id)}&select=*`,
+  );
+
+  // Resolved before the device exists: a node no device can reach must not
+  // leave a half-issued device or a peer behind.
+  const endpoint = node ? endpointFor(node) : configEndpoint(server);
   const keys = generateKeypair();
   const assignedIp = await uniqueIp();
-
-  const node = await db.selectOne<{ id: string }>(
-    'vpn_nodes',
-    `server_id=eq.${db.eq(server.id)}&select=id`,
-  );
 
   const [device] = await db.insert<{ id: string; created_at: string }>('devices', {
     profile_id: profile.id,
@@ -62,7 +67,6 @@ export default async function createDevice(ctx: Ctx) {
     provision_status: 'simulated',
   });
 
-  const endpoint = clientEndpoint(server);
   let peer: PeerState;
   try {
     peer = await provisionPeer({
@@ -116,6 +120,7 @@ export default async function createDevice(ctx: Ctx) {
     },
     config,
     fileName: configFileName(name),
+    endpoint,
     /** The private key is returned once and never stored. */
     shownOnce: true,
     simulated: isSimulated(),

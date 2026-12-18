@@ -83,6 +83,7 @@ export default async function rotateDeviceKeys(ctx: Ctx) {
     fileName: issued.fileName,
     qrDataUrl: await qrDataUrl(issued.config),
     dns: issued.dns,
+    endpoint: issued.endpoint,
     shownOnce: true,
     simulated: isSimulated(),
   };

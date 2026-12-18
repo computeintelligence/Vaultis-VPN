@@ -19,7 +19,7 @@ export default function Devices() {
   const servers = useApi(() => api.listServers());
   const [name, setName] = useState('');
   const [platform, setPlatform] = useState<Device['platform']>('phone');
-  const [serverId, setServerId] = useState('fra-1');
+  const [nodeId, setNodeId] = useState('');
   const [issued, setIssued] = useState<IssuedDevice | null>(null);
   const [qr, setQr] = useState<IssuedDevice | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -30,6 +30,13 @@ export default function Devices() {
     document.title = 'Devices · Vaultis';
   }, []);
 
+  const nodes = servers.data?.nodes ?? [];
+
+  useEffect(() => {
+    const list = servers.data?.nodes;
+    if (!nodeId && list && list.length > 0) setNodeId(list[0].id);
+  }, [nodeId, servers.data]);
+
   async function create(event: React.FormEvent) {
     event.preventDefault();
     const trimmed = name.trim();
@@ -37,11 +44,16 @@ export default function Devices() {
       setError('Give the device a name of at least 2 characters.');
       return;
     }
+    if (!nodeId) {
+      setError('Pick an exit node first.');
+      return;
+    }
     setBusy('create');
     setError(null);
     setNotice(null);
     try {
-      setIssued(await api.createDevice(trimmed, platform, serverId));
+      // Issued from a real exit node, with the node's AI DNS filter in the config.
+      setIssued(await api.generateConfig(nodeId, trimmed, true, platform));
       setName('');
       list.reload();
     } catch (cause) {
@@ -157,6 +169,10 @@ export default function Devices() {
             </button>
           </div>
           <div className="sub">
+            Endpoint <b>{issued.endpoint ? `${issued.endpoint.host}:${issued.endpoint.port}` : 'unknown'}</b> — the
+            address the WireGuard app dials.
+          </div>
+          <div className="sub">
             The private key in this file is not stored on our servers. Save it now — rotating the device issues a
             new one.
           </div>
@@ -191,17 +207,17 @@ export default function Devices() {
             </select>
           </div>
           <div className="fld growx">
-            <label htmlFor="device-server">Server</label>
-            <select id="device-server" value={serverId} onChange={(event) => setServerId(event.target.value)}>
-              {(servers.data?.servers ?? []).map((server) => (
-                <option key={server.id} value={server.id}>
-                  {server.flag} {server.city}
+            <label htmlFor="device-node">Exit node</label>
+            <select id="device-node" value={nodeId} onChange={(event) => setNodeId(event.target.value)}>
+              {nodes.map((node) => (
+                <option key={node.id} value={node.id}>
+                  {node.city} · {node.provider}
                 </option>
               ))}
             </select>
           </div>
         </div>
-        <button className="btn" type="submit" disabled={busy !== null}>
+        <button className="btn" type="submit" disabled={busy !== null || nodes.length === 0}>
           {busy === 'create' ? 'Generating keys…' : 'Generate configuration'}
         </button>
       </form>
@@ -268,6 +284,10 @@ export default function Devices() {
             <div className="sub">
               Point the WireGuard app on the device at this code. A fresh key was just issued and replaces the
               previous one.
+            </div>
+            <div className="sub">
+              Endpoint <b>{qr.endpoint ? `${qr.endpoint.host}:${qr.endpoint.port}` : 'unknown'}</b> — the address
+              the WireGuard app dials.
             </div>
             <button type="button" className="btn" onClick={() => setQr(null)}>
               Done
