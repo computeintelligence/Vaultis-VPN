@@ -1,0 +1,146 @@
+/**
+ * Vaultis API. Every Vaultis data path goes through a function in
+ * `base44/functions/<name>/entry.ts`; this server only wires HTTP to them.
+ *
+ * The browser never talks to Supabase and never sees a service-role key.
+ */
+import express, { type Request, type Response } from 'express';
+import { me, SESSION_COOKIE } from './functions/_shared/auth.ts';
+import type { Ctx, Handler } from './functions/_shared/context.ts';
+import { ApiError, failure, success } from './functions/_shared/errors.ts';
+import { isConfigured } from './functions/_shared/supabase.ts';
+
+import assistantApply from './functions/assistantApply/entry.ts';
+import assistantInterpret from './functions/assistantInterpret/entry.ts';
+import authLogin from './functions/authLogin/entry.ts';
+import authLogout from './functions/authLogout/entry.ts';
+import authMe from './functions/authMe/entry.ts';
+import authSignup from './functions/authSignup/entry.ts';
+import authUpdateProfile from './functions/authUpdateProfile/entry.ts';
+import classifyDomain from './functions/classifyDomain/entry.ts';
+import connectTunnel from './functions/connectTunnel/entry.ts';
+import createDevice from './functions/createDevice/entry.ts';
+import disconnectTunnel from './functions/disconnectTunnel/entry.ts';
+import getBilling from './functions/getBilling/entry.ts';
+import getOpsFleet from './functions/getOpsFleet/entry.ts';
+import getOverview from './functions/getOverview/entry.ts';
+import getProfile from './functions/getProfile/entry.ts';
+import getSettings from './functions/getSettings/entry.ts';
+import getSplitTunnel from './functions/getSplitTunnel/entry.ts';
+import getThreatStats from './functions/getThreatStats/entry.ts';
+import listDevices from './functions/listDevices/entry.ts';
+import listServers from './functions/listServers/entry.ts';
+import revokeDevice from './functions/revokeDevice/entry.ts';
+import rotateDeviceKeys from './functions/rotateDeviceKeys/entry.ts';
+import runOpsAction from './functions/runOpsAction/entry.ts';
+import saveServerPreference from './functions/saveServerPreference/entry.ts';
+import saveSettings from './functions/saveSettings/entry.ts';
+import saveSplitTunnel from './functions/saveSplitTunnel/entry.ts';
+import startCheckout from './functions/startCheckout/entry.ts';
+
+const handlers: Record<string, Handler> = {
+  assistantApply,
+  assistantInterpret,
+  authLogin,
+  authLogout,
+  authMe,
+  authSignup,
+  authUpdateProfile,
+  classifyDomain,
+  connectTunnel,
+  createDevice,
+  disconnectTunnel,
+  getBilling,
+  getOpsFleet,
+  getOverview,
+  getProfile,
+  getSettings,
+  getSplitTunnel,
+  getThreatStats,
+  listDevices,
+  listServers,
+  revokeDevice,
+  rotateDeviceKeys,
+  runOpsAction,
+  saveServerPreference,
+  saveSettings,
+  saveSplitTunnel,
+  startCheckout,
+};
+
+const PORT = Number(process.env.PORT ?? 8787);
+const SESSION_MAX_AGE = 30 * 24 * 60 * 60;
+
+function readCookie(header: string | undefined, name: string): string | undefined {
+  if (!header) return undefined;
+  for (const part of header.split(';')) {
+    const [key, ...rest] = part.trim().split('=');
+    if (key === name) return decodeURIComponent(rest.join('='));
+  }
+  return undefined;
+}
+
+function sessionCookie(value: string, maxAge: number, secure: boolean): string {
+  return [
+    `${SESSION_COOKIE}=${encodeURIComponent(value)}`,
+    'Path=/',
+    'HttpOnly',
+    'SameSite=Lax',
+    `Max-Age=${maxAge}`,
+    ...(secure ? ['Secure'] : []),
+  ].join('; ');
+}
+
+const app = express();
+app.disable('x-powered-by');
+app.use(express.json({ limit: '64kb' }));
+
+app.get('/api/health', (_req: Request, res: Response) => {
+  res.json({ ok: true, storage: isConfigured() ? 'configured' : 'missing' });
+});
+
+app.post('/api/functions/:name', async (req: Request, res: Response) => {
+  const handler = handlers[req.params.name ?? ''];
+  if (!handler) {
+    res.status(404).json(failure(new ApiError('not_found', 'Unknown Vaultis function.')));
+    return;
+  }
+
+  const token = readCookie(req.headers.cookie, SESSION_COOKIE);
+  const secure = req.headers['x-forwarded-proto'] === 'https';
+  const cookies: string[] = [];
+
+  try {
+    const auth = await me(token);
+    const ctx: Ctx = {
+      body: req.body,
+      auth,
+      token,
+      setSession: (value) => {
+        cookies.push(
+          value === null
+            ? sessionCookie('', 0, secure)
+            : sessionCookie(value, SESSION_MAX_AGE, secure),
+        );
+      },
+    };
+
+    const data = await handler(ctx);
+    if (cookies.length > 0) res.setHeader('Set-Cookie', cookies);
+    res.json(success(data));
+  } catch (error) {
+    if (cookies.length > 0) res.setHeader('Set-Cookie', cookies);
+    if (error instanceof ApiError) {
+      res.status(error.status).json(failure(error));
+      return;
+    }
+    // Log the failure kind only — never a request body, which may hold user text.
+    const detail = error instanceof Error ? `${error.name}: ${error.message.slice(0, 200)}` : 'unknown';
+    console.error(`[vaultis] ${req.params.name} failed: ${detail}`);
+    res.status(500).json(failure(new ApiError('internal_error', 'Something went wrong on our side. Try again.')));
+  }
+});
+
+app.listen(PORT, '0.0.0.0', () => {
+  console.log(`[vaultis] api listening on ${PORT}`);
+});
