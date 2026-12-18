@@ -219,6 +219,12 @@ export async function connectPeer(spec: PeerSpec): Promise<PeerState> {
   return provisionPeer(spec);
 }
 
+/** Read-only: what the node says about this peer right now. Never provisions. */
+export async function readPeer(spec: PeerSpec): Promise<PeerState> {
+  if (mode() === 'simulated') return simulatedState(spec);
+  return toState(spec, await snapshot(spec));
+}
+
 const NO_DNS_SHIELD: DnsShield = {
   reachable: false,
   enabled: false,

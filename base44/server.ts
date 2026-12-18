@@ -28,6 +28,7 @@ import getProfile from './functions/getProfile/entry.ts';
 import getSettings from './functions/getSettings/entry.ts';
 import getSplitTunnel from './functions/getSplitTunnel/entry.ts';
 import getThreatStats from './functions/getThreatStats/entry.ts';
+import getTunnelStatus from './functions/getTunnelStatus/entry.ts';
 import listDevices from './functions/listDevices/entry.ts';
 import listServers from './functions/listServers/entry.ts';
 import revokeDevice from './functions/revokeDevice/entry.ts';
@@ -57,6 +58,7 @@ const handlers: Record<string, Handler> = {
   getSettings,
   getSplitTunnel,
   getThreatStats,
+  getTunnelStatus,
   listDevices,
   listServers,
   revokeDevice,

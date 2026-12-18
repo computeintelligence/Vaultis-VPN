@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { api, describeError, type ThreatStats } from '../api/vaultis';
+import { api, describeError, type DeviceTunnel, type ThreatStats } from '../api/vaultis';
 import { ErrorNote } from '../components/ui';
 
 /**
@@ -18,10 +18,19 @@ type Audit = {
   webrtcIp: string | null;
   dns: { ip: string | null; name: string | null } | null;
   node: ThreatStats['node'] | null;
+  /** The caller's devices as the node itself reports them. */
+  devices: DeviceTunnel[];
   checks: Check[];
   /** True only when the address the world sees is the VPN node's own exit. */
   tunneled: boolean | null;
 };
+
+function since(seconds: number | null): string {
+  if (seconds === null) return 'no handshake';
+  if (seconds < 60) return `${seconds}s ago`;
+  if (seconds < 3600) return `${Math.round(seconds / 60)} min ago`;
+  return `${Math.round(seconds / 3600)} h ago`;
+}
 
 type WebRtc = { external: string | null; gathered: number };
 
@@ -103,12 +112,13 @@ export default function LeakAudit() {
     setRunning(true);
     setError(null);
     try {
-      const [v4, v6, webrtc, dnsAnswer, stats] = await Promise.all([
+      const [v4, v6, webrtc, dnsAnswer, stats, status] = await Promise.all([
         getJson<{ ip: string }>('https://api.ipify.org?format=json'),
         getJson<{ ip: string }>('https://api64.ipify.org?format=json'),
         webrtcAddress(),
         getJson<{ dns: { ip: string; geo: string } }>('https://edns.ip-api.com/json'),
         api.getThreatStats().catch(() => null),
+        api.getTunnelStatus().catch(() => null),
       ]);
 
       const publicIp = v4?.ip?.trim() || null;
@@ -179,7 +189,16 @@ export default function LeakAudit() {
         },
       ];
 
-      setAudit({ publicIp, ipv6, webrtcIp: webrtc.external, dns, node, checks, tunneled });
+      setAudit({
+        publicIp,
+        ipv6,
+        webrtcIp: webrtc.external,
+        dns,
+        node,
+        devices: status?.devices ?? [],
+        checks,
+        tunneled,
+      });
     } catch (cause) {
       setError(describeError(cause));
     } finally {
@@ -271,6 +290,24 @@ export default function LeakAudit() {
           </span>
           ›
         </button>
+
+        {audit && audit.devices.length > 0 && (
+          <div>
+            <div className="h3">Your devices</div>
+            {audit.devices.map((device) => (
+              <div className="chk" key={device.id}>
+                {device.connected ? '✓' : '·'} {device.name}
+                <span className={device.connected ? '' : 'warn'}>
+                  {device.connected
+                    ? `tunnelling through ${device.nodeCity ?? 'the node'} · exits as ${
+                        device.exitIp ?? 'an unknown address'
+                      } · handshake ${since(device.handshakeSec)}`
+                    : `not connected — import its configuration${device.nodeCity ? ` for ${device.nodeCity}` : ''}`}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
 
         <div className="sub">
           {node?.reachable

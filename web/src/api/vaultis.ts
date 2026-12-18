@@ -110,6 +110,17 @@ export type Device = {
   server: { id: string; city: string; flag: string } | null;
 };
 
+/** What the node itself reports about one device: a real handshake, a real exit. */
+export type DeviceTunnel = {
+  id: string;
+  name: string;
+  platform: Device['platform'];
+  connected: boolean;
+  handshakeSec: number | null;
+  nodeCity: string | null;
+  exitIp: string | null;
+};
+
 export type IssuedDevice = {
   device: Device;
   config: string;
@@ -267,6 +278,7 @@ export const api = {
 
   // devices
   listDevices: () => call<{ devices: Device[]; simulated: boolean }>('listDevices'),
+  getTunnelStatus: () => call<{ devices: DeviceTunnel[]; simulated: boolean }>('getTunnelStatus'),
   createDevice: (name: string, platform: Device['platform'], serverId?: string) =>
     call<IssuedDevice>('createDevice', { name, platform, ...(serverId ? { serverId } : {}) }),
   rotateDeviceKeys: (deviceId: string) => call<IssuedDevice>('rotateDeviceKeys', { deviceId }),

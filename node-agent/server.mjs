@@ -35,6 +35,8 @@ const DNS_BLOCKLIST = process.env.NODE_DNS_BLOCKLIST || '/etc/vaultis/dns-blockl
 const DNS_LOG_TAIL = 512 * 1024;
 
 let egressIp = null;
+/** Where this node really is, as its own egress address geolocates. */
+let egressCity = null;
 
 function run(args) {
   return new Promise((resolve, reject) => {
@@ -83,9 +85,30 @@ async function refreshEgressIp() {
   try {
     const response = await fetch('https://api.ipify.org', { signal: AbortSignal.timeout(4000) });
     const text = (await response.text()).trim();
-    if (response.ok && isIpv4(text)) egressIp = text;
+    if (response.ok && isIpv4(text)) {
+      const changed = text !== egressIp;
+      egressIp = text;
+      if (changed) await refreshEgressCity(text);
+    }
   } catch {
     // No outbound lookup from this node: leave the last known value in place.
+  }
+}
+
+/**
+ * The node's own location, looked up from the address it actually egresses as.
+ * A configured city is a label; this is where traffic really appears to come
+ * from, so the screen can name the right place.
+ */
+async function refreshEgressCity(ip) {
+  try {
+    const response = await fetch(`http://ip-api.com/json/${ip}?fields=status,city,country`, {
+      signal: AbortSignal.timeout(4000),
+    });
+    const body = await response.json();
+    if (body?.status === 'success' && body.city) egressCity = String(body.city);
+  } catch {
+    // No geolocation service reachable: fall back to the configured city.
   }
 }
 
@@ -214,7 +237,7 @@ async function handle(req, res) {
       publicKey: state.publicKey,
       listenPort: state.listenPort,
       egressIp,
-      city: CITY,
+      city: egressCity ?? CITY,
       peers: state.peers.length,
       capacity: PEER_CAPACITY,
       dns: DNS_ADDR ? { address: DNS_ADDR, blocklist: await blocklistSize() } : null,
@@ -227,7 +250,7 @@ async function handle(req, res) {
       ok: true,
       enabled: Boolean(DNS_ADDR),
       address: DNS_ADDR || null,
-      city: CITY,
+      city: egressCity ?? CITY,
       blocklist,
       blockedQueries: blocked.total,
       topBlocked: blocked.top,
